@@ -28,6 +28,25 @@ kern_return_t ReadMemory(task_t task, uint64_t at, void *out, size_t size) {
     return kr == KERN_SUCCESS && got == (mach_vm_size_t)size ? KERN_SUCCESS : KERN_FAILURE;
 }
 
+uint64_t GameImageBase(task_t task, const char *wanted) {
+    task_dyld_info_data_t info;
+    mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
+    if (task_info(task, TASK_DYLD_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
+    ImagesHeader header{};
+    if (ReadMemory(task, info.all_image_info_addr, &header, sizeof(header)) != KERN_SUCCESS) return 0;
+    if (!header.count || header.count > 8192 || header.array < 0x10000) return 0;
+    for (uint32_t i = 0; i < header.count; ++i) {
+        ImageEntry entry{};
+        if (ReadMemory(task, header.array + (uint64_t)i * sizeof(entry), &entry, sizeof(entry)) != KERN_SUCCESS) continue;
+        if (entry.path < 0x10000) continue;
+        char path[512] = {};
+        if (ReadMemory(task, entry.path, path, sizeof(path) - 1) != KERN_SUCCESS) continue;
+        const char *last = strrchr(path, '/');
+        if (strcmp(last ? last + 1 : path, wanted) == 0) return entry.base;
+    }
+    return 0;
+}
+
 BOOL HasImage(task_t task, const char *wanted) {
     task_dyld_info_data_t info;
     mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
@@ -173,20 +192,32 @@ static NSString *GameDataContainer(void) {
             void *bootstrap = dlsym(RTLD_DEFAULT, "pthread_create_from_mach_thread");
             if (!dlopenAddress) { log(@"dlopen symbol unavailable"); break; }
             const uint64_t loop = FindLoopGadget();
+            // The dyld shared cache is slid per process: an address resolved in
+            // this app is not the same address inside the game. Rebase by the
+            // game's own libsystem image.
+            uint64_t slide = 0;
+            const uint64_t gameKernel = GameImageBase(task, "libsystem_kernel.dylib");
+            Dl_info selfInfo{};
+            const bool haveSelf = dladdr((void *)&getpid, &selfInfo) && selfInfo.dli_fbase;
+            if (gameKernel && haveSelf) slide = gameKernel - (uint64_t)selfInfo.dli_fbase;
+            log([NSString stringWithFormat:@"game libsystem=0x%llx self=0x%llx slide=0x%llx", (unsigned long long)gameKernel, (unsigned long long)(haveSelf ? (uint64_t)selfInfo.dli_fbase : 0), (unsigned long long)slide]);
+            dlopenAddress = (void *)((uint64_t)dlopenAddress + slide);
+            bootstrap = (void *)((uint64_t)bootstrap + slide);
+            const uint64_t slidLoop = loop ? loop + slide : 0;
             log([NSString stringWithFormat:@"dlopen=0x%llx bootstrap=0x%llx loop=0x%llx",
                  (unsigned long long)(uint64_t)dlopenAddress,
                  (unsigned long long)(uint64_t)bootstrap,
-                 (unsigned long long)loop]);
+                 (unsigned long long)slidLoop]);
 
             arm_thread_state64_t state;
             memset(&state, 0, sizeof(state));
             state.__x[0] = (uint64_t)remotePath;
             state.__x[1] = (uint64_t)RTLD_NOW;
             state.__pc = (uint64_t)dlopenAddress;
-            state.__lr = loop ? loop : (uint64_t)dlsym(RTLD_DEFAULT, "pthread_exit");
+            state.__lr = slidLoop ? (uint64_t)slidLoop : (uint64_t)dlsym(RTLD_DEFAULT, "pthread_exit");
             state.__sp = (uint64_t)(stack + 0x7000);
             mach_vm_address_t slot = 0;
-            if (bootstrap && loop) {
+            if (bootstrap && slidLoop) {
                 // A raw mach thread carries no pthread/TLS context and dlopen
                 // needs one. Let libsystem turn this mach thread into a real
                 // pthread whose start routine is dlopen, as Axiom does.
