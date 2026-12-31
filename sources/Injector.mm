@@ -7,7 +7,10 @@
 #import <objc/message.h>
 #import <string.h>
 #import <unistd.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
+#include <spawn.h>
+extern char **environ;
 
 extern "C" kern_return_t mach_vm_read_overwrite(vm_map_t, mach_vm_address_t, mach_vm_size_t, mach_vm_address_t, mach_vm_size_t *);
 extern "C" kern_return_t mach_vm_write(vm_map_t, mach_vm_address_t, vm_offset_t, mach_msg_type_number_t);
@@ -162,6 +165,24 @@ static NSString *GameDataContainer(void) {
             }
             chmod(path.UTF8String, 0644);
             log([NSString stringWithFormat:@"installed payload: %@", path]);
+
+            // Try the Axiom loader first: it installs the library, issues the
+            // sandbox extension and runs the remote dlopen the way that is
+            // known to work on this device.
+            NSString *axiom = [[NSBundle mainBundle] pathForResource:@"AxiomLoader" ofType:nil];
+            if (axiom.length) {
+                chmod(axiom.UTF8String, 0755);
+                pid_t child = 0;
+                const char *argv[] = { axiom.UTF8String, "load", path.UTF8String, nullptr };
+                const int spawnResult = posix_spawn(&child, axiom.UTF8String, nullptr, nullptr,
+                                                    (char *const *)argv, environ);
+                log([NSString stringWithFormat:@"axiom loader spawn=%d", spawnResult]);
+                if (spawnResult == 0) {
+                    int status = 0;
+                    waitpid(child, &status, 0);
+                    log([NSString stringWithFormat:@"axiom loader exit=%d", status]);
+                }
+            }
             {
                 // Sanity check: can dyld load this exact file at all? Loading it
                 // here (same device, same signature rules) separates a broken
