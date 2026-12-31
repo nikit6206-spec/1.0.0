@@ -47,6 +47,18 @@ BOOL HasImage(task_t task, const char *wanted) {
     return NO;
 }
 
+
+// A "b ." instruction inside the shared cache: identical address in our app and
+// in the game. A returning remote call parks there instead of crashing.
+uint64_t FindLoopGadget(void) {
+    Dl_info info{};
+    if (!dladdr((void *)&getpid, &info) || !info.dli_fbase) return 0;
+    const uint32_t *code = (const uint32_t *)info.dli_fbase;
+    for (size_t i = 0x1000; i < 0x200000; ++i)
+        if (code[i] == 0x14000000u) return (uint64_t)(code + i);
+    return 0;
+}
+
 pid_t FindGamePid(void) {
     const int capacity = proc_listallpids(nullptr, 0);
     if (capacity <= 0 || capacity > 65536) return 0;
@@ -158,16 +170,34 @@ static NSString *GameDataContainer(void) {
             if (kr != KERN_SUCCESS) { log([NSString stringWithFormat:@"vm_allocate stack: kr=%d", (int)kr]); break; }
 
             void *dlopenAddress = dlsym(RTLD_DEFAULT, "dlopen");
-            void *exitAddress = dlsym(RTLD_DEFAULT, "pthread_exit");
-            if (!dlopenAddress || !exitAddress) { log(@"dlopen/pthread_exit symbols unavailable"); break; }
+            void *bootstrap = dlsym(RTLD_DEFAULT, "pthread_create_from_mach_thread");
+            if (!dlopenAddress) { log(@"dlopen symbol unavailable"); break; }
+            const uint64_t loop = FindLoopGadget();
+            log([NSString stringWithFormat:@"dlopen=0x%llx bootstrap=0x%llx loop=0x%llx",
+                 (unsigned long long)(uint64_t)dlopenAddress,
+                 (unsigned long long)(uint64_t)bootstrap,
+                 (unsigned long long)loop]);
 
             arm_thread_state64_t state;
             memset(&state, 0, sizeof(state));
             state.__x[0] = (uint64_t)remotePath;
             state.__x[1] = (uint64_t)RTLD_NOW;
             state.__pc = (uint64_t)dlopenAddress;
-            state.__lr = (uint64_t)exitAddress;
+            state.__lr = loop ? loop : (uint64_t)dlsym(RTLD_DEFAULT, "pthread_exit");
             state.__sp = (uint64_t)(stack + 0x7000);
+            if (bootstrap && loop) {
+                // A raw mach thread carries no pthread/TLS context and dlopen
+                // needs one. Let libsystem turn this mach thread into a real
+                // pthread whose start routine is dlopen, as Axiom does.
+                mach_vm_address_t slot = 0;
+                if (mach_vm_allocate(task, &slot, 0x1000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
+                    state.__x[0] = (uint64_t)slot;
+                    state.__x[1] = 0;
+                    state.__x[2] = (uint64_t)dlopenAddress;
+                    state.__x[3] = (uint64_t)remotePath;
+                    state.__pc = (uint64_t)bootstrap;
+                }
+            }
 
             thread_t thread = MACH_PORT_NULL;
             kr = thread_create_running(task, ARM_THREAD_STATE64, (thread_state_t)&state,
