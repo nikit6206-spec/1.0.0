@@ -4,7 +4,6 @@
 #import <mach-o/dyld_images.h>
 #import <mach/arm/thread_status.h>
 #import <dlfcn.h>
-#import <libproc.h>
 #import <string.h>
 #import <unistd.h>
 
