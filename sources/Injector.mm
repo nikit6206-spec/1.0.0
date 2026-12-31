@@ -251,57 +251,44 @@ static NSString *GameDataContainer(void) {
                 break;
             }
 
-            arm_thread_state64_t state;
-            memset(&state, 0, sizeof(state));
-            state.__sp = (uint64_t)(stack + 0x7000);
-            state.__lr = slidLoop;
-            mach_vm_address_t slot = 0;
-            const bool bootstrapReady = bootstrap && slidLoop &&
-                mach_vm_allocate(task, &slot, 0x1000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS;
-            if (bootstrapReady) {
-                const bool firstCallConsume = token && remoteToken && consumeAddress;
+            // Every remote call needs a fresh mach thread: the bootstrap turns
+            // the thread into a pthread that exits as soon as its start routine
+            // returns, so one thread serves exactly one call.
+            auto bootstrapCall = [&](uint64_t fn, uint64_t arg) -> uint64_t {
+                mach_vm_address_t slot = 0;
+                if (!bootstrap || !slidLoop ||
+                    mach_vm_allocate(task, &slot, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
+                arm_thread_state64_t state;
+                memset(&state, 0, sizeof(state));
                 state.__x[0] = (uint64_t)slot;
                 state.__x[1] = 0;
-                state.__x[2] = firstCallConsume ? (uint64_t)consumeAddress + slide : (uint64_t)dlopenAddress;
-                state.__x[3] = firstCallConsume ? (uint64_t)remoteToken : (uint64_t)remotePath;
+                state.__x[2] = fn;
+                state.__x[3] = arg;
                 state.__pc = (uint64_t)bootstrap;
-            } else {
-                state.__pc = (uint64_t)dlopenAddress;
-                state.__x[0] = (uint64_t)remotePath;
-                state.__x[1] = (uint64_t)RTLD_NOW;
+                state.__lr = slidLoop;
+                state.__sp = (uint64_t)(stack + 0x7000);
+                thread_t thread = MACH_PORT_NULL;
+                const kern_return_t cr = thread_create_running(task, ARM_THREAD_STATE64,
+                                                               (thread_state_t)&state,
+                                                               ARM_THREAD_STATE64_COUNT, &thread);
+                if (cr != KERN_SUCCESS) return 0;
+                usleep(300000);
+                arm_thread_state64_t observed;
+                memset(&observed, 0, sizeof(observed));
+                mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
+                thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
+                log([NSString stringWithFormat:@"remote call fn=0x%llx pc=0x%llx x0=0x%llx",
+                     (unsigned long long)fn, (unsigned long long)observed.__pc,
+                     (unsigned long long)observed.__x[0]]);
+                mach_port_deallocate(mach_task_self(), thread);
+                return observed.__x[0];
+            };
+
+            if (token && remoteToken && consumeAddress) {
+                bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remoteToken);
             }
-
-            thread_t thread = MACH_PORT_NULL;
-            kr = thread_create_running(task, ARM_THREAD_STATE64, (thread_state_t)&state,
-                                                     ARM_THREAD_STATE64_COUNT, &thread);
-            if (kr != KERN_SUCCESS) { log([NSString stringWithFormat:@"thread_create_running: kr=%d", (int)kr]); break; }
-            usleep(300000);
-
-            arm_thread_state64_t observed;
-            memset(&observed, 0, sizeof(observed));
-            mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
-            thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
-            log([NSString stringWithFormat:@"first call: pc=0x%llx x0=0x%llx",
-                 (unsigned long long)observed.__pc, (unsigned long long)observed.__x[0]]);
-
-            // The pthread is parked in the loop now: run dlopen on it.
-            thread_suspend(thread);
-            arm_thread_state64_t second;
-            memset(&second, 0, sizeof(second));
-            second.__x[0] = (uint64_t)remotePath;
-            second.__x[1] = (uint64_t)RTLD_NOW;
-            second.__pc = (uint64_t)dlopenAddress;
-            second.__lr = slidLoop;
-            second.__sp = (uint64_t)(stack + 0x7000);
-            thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&second, ARM_THREAD_STATE64_COUNT);
-            thread_resume(thread);
-            usleep(300000);
-            memset(&observed, 0, sizeof(observed));
-            observedCount = ARM_THREAD_STATE64_COUNT;
-            thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
-            log([NSString stringWithFormat:@"dlopen call: pc=0x%llx x0=0x%llx x1=0x%llx",
-                 (unsigned long long)observed.__pc, (unsigned long long)observed.__x[0],
-                 (unsigned long long)observed.__x[1]]);
+            const uint64_t handle = bootstrapCall((uint64_t)dlopenAddress, (uint64_t)remotePath);
+            log([NSString stringWithFormat:@"dlopen handle=0x%llx", (unsigned long long)handle]);
 
             BOOL loaded = NO;
             for (int attempt = 0; attempt < 40 && !loaded; ++attempt) {
