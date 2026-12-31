@@ -253,6 +253,40 @@ static NSString *GameDataContainer(void) {
             log([NSString stringWithFormat:@"remote dlopen started: dlopen=0x%llx path=0x%llx",
                  (unsigned long long)(uint64_t)dlopenAddress, (unsigned long long)remotePath]);
 
+            {
+                // dlopen failed: ask dlerror() inside the game for the reason.
+                arm_thread_state64_t observed;
+                memset(&observed, 0, sizeof(observed));
+                mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
+                if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount) == KERN_SUCCESS &&
+                    observed.__x[0] == 0) {
+                    void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
+                    if (dlerrorAddress && slidLoop) {
+                        thread_suspend(thread);
+                        arm_thread_state64_t probe;
+                        memset(&probe, 0, sizeof(probe));
+                        probe.__pc = (uint64_t)dlerrorAddress + slide;
+                        probe.__lr = slidLoop;
+                        probe.__sp = (uint64_t)(stack + 0x7000);
+                        if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&probe, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
+                            thread_resume(thread);
+                            usleep(200000);
+                            arm_thread_state64_t afterProbe;
+                            memset(&afterProbe, 0, sizeof(afterProbe));
+                            mach_msg_type_number_t afterCount = ARM_THREAD_STATE64_COUNT;
+                            if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&afterProbe, &afterCount) == KERN_SUCCESS &&
+                                afterProbe.__x[0] > 0x10000) {
+                                char message[256] = {};
+                                if (ReadMemory(task, afterProbe.__x[0], message, sizeof(message) - 1) == KERN_SUCCESS)
+                                    log([NSString stringWithFormat:@"dlerror: %s", message]);
+                            } else {
+                                log([NSString stringWithFormat:@"dlerror returned 0x%llx", (unsigned long long)afterProbe.__x[0]]);
+                            }
+                        }
+                    }
+                }
+            }
+
             BOOL loaded = NO;
             for (int attempt = 0; attempt < 40 && !loaded; ++attempt) {
                 usleep(100000);
