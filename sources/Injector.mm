@@ -1,13 +1,15 @@
 #import "Injector.h"
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
-#import <mach/mach_vm.h>
 #import <mach-o/dyld_images.h>
 #import <mach/arm/thread_status.h>
 #import <dlfcn.h>
 #import <string.h>
 #import <unistd.h>
 
+extern "C" kern_return_t mach_vm_read_overwrite(vm_map_t, mach_vm_address_t, mach_vm_size_t, mach_vm_address_t, mach_vm_size_t *);
+extern "C" kern_return_t mach_vm_write(vm_map_t, mach_vm_address_t, vm_offset_t, mach_msg_type_number_t);
+extern "C" kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
 extern "C" int proc_listallpids(void *, int);
 extern "C" int proc_name(int, void *, uint32_t);
 
