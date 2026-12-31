@@ -1,0 +1,161 @@
+#import "Injector.h"
+#import <Foundation/Foundation.h>
+#import <mach/mach.h>
+#import <mach-o/dyld_images.h>
+#import <mach/arm/thread_status.h>
+#import <dlfcn.h>
+#import <libproc.h>
+#import <string.h>
+#import <unistd.h>
+
+extern int proc_listallpids(void *, int);
+extern int proc_name(int, void *, uint32_t);
+
+namespace {
+
+struct ImagesHeader { uint32_t version; uint32_t count; uint64_t array; };
+struct ImageEntry { uint64_t base; uint64_t path; uint64_t date; };
+
+kern_return_t ReadMemory(task_t task, uint64_t at, void *out, size_t size) {
+    if (!out || !size) return KERN_INVALID_ARGUMENT;
+    mach_vm_size_t got = 0;
+    const kern_return_t kr = mach_vm_read_overwrite(task, (mach_vm_address_t)at, (mach_vm_size_t)size,
+                                                    (mach_vm_address_t)out, &got);
+    return kr == KERN_SUCCESS && got == (mach_vm_size_t)size ? KERN_SUCCESS : KERN_FAILURE;
+}
+
+BOOL HasImage(task_t task, const char *wanted) {
+    task_dyld_info_data_t info;
+    mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
+    if (task_info(task, TASK_DYLD_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return NO;
+    ImagesHeader header{};
+    if (ReadMemory(task, info.all_image_info_addr, &header, sizeof(header)) != KERN_SUCCESS) return NO;
+    if (!header.count || header.count > 8192 || header.array < 0x10000) return NO;
+    for (uint32_t i = 0; i < header.count; ++i) {
+        ImageEntry entry{};
+        if (ReadMemory(task, header.array + (uint64_t)i * sizeof(entry), &entry, sizeof(entry)) != KERN_SUCCESS) continue;
+        if (entry.path < 0x10000) continue;
+        char path[512] = {};
+        if (ReadMemory(task, entry.path, path, sizeof(path) - 1) != KERN_SUCCESS) continue;
+        const char *last = strrchr(path, '/');
+        if (strcmp(last ? last + 1 : path, wanted) == 0) return YES;
+    }
+    return NO;
+}
+
+pid_t FindGamePid(void) {
+    const int capacity = proc_listallpids(nullptr, 0);
+    if (capacity <= 0 || capacity > 65536) return 0;
+    pid_t *pids = (pid_t *)calloc((size_t)capacity + 32, sizeof(pid_t));
+    if (!pids) return 0;
+    const int size = proc_listallpids(pids, (int)(((size_t)capacity + 32) * sizeof(pid_t)));
+    pid_t found = 0;
+    for (int i = 0; i < size; ++i) {
+        if (pids[i] <= 1 || pids[i] == getpid()) continue;
+        char name[256] = {};
+        if (proc_name(pids[i], name, sizeof(name)) > 0 && strcmp(name, "Standoff2") == 0) { found = pids[i]; break; }
+    }
+    free(pids);
+    return found;
+}
+
+task_t TaskForPid(pid_t pid, void (^log)(NSString *)) {
+    task_t task = MACH_PORT_NULL;
+    kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
+    if (kr == KERN_SUCCESS && MACH_PORT_VALID(task)) { log(@"task_for_pid: ok"); return task; }
+    log([NSString stringWithFormat:@"task_for_pid: failed kr=%d", (int)kr]);
+    task = MACH_PORT_NULL;
+    host_t host = mach_host_self();
+    processor_set_name_t setName = MACH_PORT_NULL;
+    processor_set_t control = MACH_PORT_NULL;
+    task_array_t tasks = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (processor_set_default(host, &setName) == KERN_SUCCESS &&
+        host_processor_set_priv(host, setName, &control) == KERN_SUCCESS &&
+        processor_set_tasks(control, &tasks, &count) == KERN_SUCCESS && tasks) {
+        log([NSString stringWithFormat:@"processor_set_tasks: %u tasks", (unsigned)count]);
+        for (mach_msg_type_number_t i = 0; i < count; ++i) {
+            int owner = -1;
+            if (!MACH_PORT_VALID(task) && pid_for_task(tasks[i], &owner) == KERN_SUCCESS && owner == pid) task = tasks[i];
+            else if (MACH_PORT_VALID(tasks[i])) mach_port_deallocate(mach_task_self(), tasks[i]);
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t)tasks, count * sizeof(task_t));
+    } else {
+        log(@"processor_set_tasks: unavailable");
+    }
+    if (MACH_PORT_VALID(control)) mach_port_deallocate(mach_task_self(), control);
+    if (MACH_PORT_VALID(setName)) mach_port_deallocate(mach_task_self(), setName);
+    mach_port_deallocate(mach_task_self(), host);
+    return task;
+}
+
+} // namespace
+
+@implementation PulsarInjector
+
++ (void)injectWithLog:(void (^)(NSString *))log completion:(void (^)(BOOL))completion {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL ok = NO;
+        do {
+            NSString *path = [[NSBundle mainBundle] pathForResource:@"PulsarMaterials" ofType:@"dylib"];
+            if (!path.length) { log(@"payload missing from app bundle"); break; }
+            log([NSString stringWithFormat:@"payload: %@", path]);
+
+            const pid_t pid = FindGamePid();
+            if (pid <= 1) { log(@"Standoff2 process not found"); break; }
+            log([NSString stringWithFormat:@"Standoff2 pid=%d", (int)pid]);
+
+            task_t task = TaskForPid(pid, log);
+            if (!MACH_PORT_VALID(task)) { log(@"no task port; giving up"); break; }
+
+            if (HasImage(task, "PulsarMaterials.dylib")) {
+                log(@"module already loaded in the game");
+                ok = YES;
+                break;
+            }
+
+            const char *utf8 = path.UTF8String;
+            const size_t length = strlen(utf8) + 1;
+            mach_vm_address_t remotePath = 0;
+            kern_return_t kr = mach_vm_allocate(task, &remotePath, 0x1000, VM_FLAGS_ANYWHERE);
+            if (kr != KERN_SUCCESS) { log([NSString stringWithFormat:@"vm_allocate path: kr=%d", (int)kr]); break; }
+            kr = mach_vm_write(task, remotePath, (vm_offset_t)utf8, (mach_msg_type_number_t)length);
+            if (kr != KERN_SUCCESS) { log([NSString stringWithFormat:@"vm_write path: kr=%d", (int)kr]); break; }
+
+            mach_vm_address_t stack = 0;
+            kr = mach_vm_allocate(task, &stack, 0x8000, VM_FLAGS_ANYWHERE);
+            if (kr != KERN_SUCCESS) { log([NSString stringWithFormat:@"vm_allocate stack: kr=%d", (int)kr]); break; }
+
+            void *dlopenAddress = dlsym(RTLD_DEFAULT, "dlopen");
+            void *exitAddress = dlsym(RTLD_DEFAULT, "pthread_exit");
+            if (!dlopenAddress || !exitAddress) { log(@"dlopen/pthread_exit symbols unavailable"); break; }
+
+            arm_thread_state64_t state;
+            memset(&state, 0, sizeof(state));
+            state.__x[0] = (uint64_t)remotePath;
+            state.__x[1] = (uint64_t)RTLD_NOW;
+            state.__pc = (uint64_t)dlopenAddress;
+            state.__lr = (uint64_t)exitAddress;
+            state.__sp = (uint64_t)(stack + 0x7000);
+
+            thread_t thread = MACH_PORT_NULL;
+            kr = thread_create_running(task, ARM_THREAD_STATE64, (thread_state_t)&state,
+                                       ARM_THREAD_STATE64_COUNT, &thread);
+            if (kr != KERN_SUCCESS) { log([NSString stringWithFormat:@"thread_create_running: kr=%d", (int)kr]); break; }
+            log([NSString stringWithFormat:@"remote dlopen started: dlopen=0x%llx path=0x%llx",
+                 (unsigned long long)(uint64_t)dlopenAddress, (unsigned long long)remotePath]);
+
+            BOOL loaded = NO;
+            for (int attempt = 0; attempt < 40 && !loaded; ++attempt) {
+                usleep(100000);
+                loaded = HasImage(task, "PulsarMaterials.dylib");
+            }
+            log(loaded ? @"module loaded in the game" : @"module not seen in the game image list");
+            mach_port_deallocate(mach_task_self(), thread);
+            ok = loaded;
+        } while (NO);
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(ok); });
+    });
+}
+
+@end
