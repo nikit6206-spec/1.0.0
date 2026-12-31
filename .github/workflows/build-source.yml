@@ -1,0 +1,90 @@
+name: Build Pulsar Injector TIPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-source.yml"
+      - "makefile"
+      - "sources/**"
+      - "esp/**"
+      - "headers/**"
+      - "layout/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang llvm make perl python3 git curl rsync unzip zip dpkg-dev fakeroot libxml2 libtinfo6 libplist-2.0-4
+
+      - name: Download iPhoneOS SDK
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 2 https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz -o /tmp/iPhoneOS16.5.sdk.tar.xz
+          tar -tJf /tmp/iPhoneOS16.5.sdk.tar.xz >/dev/null
+
+      - name: Install Theos
+        env:
+          THEOS: ${{ github.workspace }}/theos
+          CI: "1"
+        run: |
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          echo "$THEOS/toolchain/linux/iphone/bin" >> "$GITHUB_PATH"
+
+      - name: Install iPhoneOS SDK
+        run: |
+          set -euo pipefail
+          mkdir -p "$THEOS/sdks"
+          tar -xJf /tmp/iPhoneOS16.5.sdk.tar.xz -C "$THEOS/sdks"
+          test -d "$THEOS/sdks/iPhoneOS16.5.sdk"
+
+      - name: Fix Theos Debian staging permissions
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          makefile = Path(os.environ["THEOS"]) / "makefiles/package/deb.mk"
+          source = makefile.read_text()
+          package_command = '\t$(ECHO_NOTHING)COPYFILE_DISABLE=1 $(FAKEROOT) -r $(_THEOS_PLATFORM_DPKG_DEB) -Z$(_THEOS_PLATFORM_DPKG_DEB_COMPRESSION) -z$(THEOS_PLATFORM_DEB_COMPRESSION_LEVEL) -b "$(THEOS_STAGING_DIR)" "$(_THEOS_DEB_PACKAGE_FILENAME)"$(ECHO_END)'
+          chmod_command = '\t$(ECHO_NOTHING)chmod 0755 "$(THEOS_STAGING_DIR)/DEBIAN"$(ECHO_END)' + chr(10)
+          if source.count(package_command) != 1:
+              raise SystemExit("Unexpected Theos dpkg-deb recipe; refusing an unsafe patch")
+          makefile.write_text(source.replace(package_command, chmod_command + package_command, 1))
+          PY
+
+      - name: Build TIPA from repository source
+        run: |
+          set -euo pipefail
+          make clean
+          make package FINALPACKAGE=1
+          test -s packages/PulsarInjector.tipa
+          unzip -t packages/PulsarInjector.tipa
+
+      - name: Upload TIPA
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: PulsarInjector-TIPA
+          path: packages/*.tipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish TIPA release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Pulsar Injector ${{ github.run_number }}
+          files: packages/*.tipa
