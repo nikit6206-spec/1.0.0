@@ -1,6 +1,7 @@
 #import "Injector.h"
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
+#import <mach/mach_vm.h>
 #import <mach-o/dyld_images.h>
 #import <mach/arm/thread_status.h>
 #import <dlfcn.h>
