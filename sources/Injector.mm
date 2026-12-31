@@ -7,6 +7,7 @@
 #import <objc/message.h>
 #import <string.h>
 #import <unistd.h>
+#include <sys/stat.h>
 
 extern "C" kern_return_t mach_vm_read_overwrite(vm_map_t, mach_vm_address_t, mach_vm_size_t, mach_vm_address_t, mach_vm_size_t *);
 extern "C" kern_return_t mach_vm_write(vm_map_t, mach_vm_address_t, vm_offset_t, mach_msg_type_number_t);
