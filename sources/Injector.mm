@@ -15,6 +15,8 @@ extern char **environ;
 extern "C" kern_return_t mach_vm_read_overwrite(vm_map_t, mach_vm_address_t, mach_vm_size_t, mach_vm_address_t, mach_vm_size_t *);
 extern "C" kern_return_t mach_vm_write(vm_map_t, mach_vm_address_t, vm_offset_t, mach_msg_type_number_t);
 extern "C" kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
+extern "C" char *sandbox_extension_issue_file_to_process(const char *extension_class, const char *path, uint32_t flags, pid_t pid);
+extern "C" int64_t sandbox_extension_consume(const char *extension);
 extern "C" int proc_listallpids(void *, int);
 extern "C" int proc_name(int, void *, uint32_t);
 
@@ -166,37 +168,6 @@ static NSString *GameDataContainer(void) {
             chmod(path.UTF8String, 0644);
             log([NSString stringWithFormat:@"installed payload: %@", path]);
 
-            // Try the Axiom loader first: it installs the library, issues the
-            // sandbox extension and runs the remote dlopen the way that is
-            // known to work on this device.
-            NSString *axiom = [[NSBundle mainBundle] pathForResource:@"AxiomLoader" ofType:nil];
-            if (axiom.length) {
-                chmod(axiom.UTF8String, 0755);
-                pid_t child = 0;
-                const char *argv[] = { axiom.UTF8String, "load", path.UTF8String, nullptr };
-                const int spawnResult = posix_spawn(&child, axiom.UTF8String, nullptr, nullptr,
-                                                    (char *const *)argv, environ);
-                log([NSString stringWithFormat:@"axiom loader spawn=%d", spawnResult]);
-                if (spawnResult == 0) {
-                    int status = 0;
-                    waitpid(child, &status, 0);
-                    log([NSString stringWithFormat:@"axiom loader exit=%d", status]);
-                }
-            }
-            {
-                // Sanity check: can dyld load this exact file at all? Loading it
-                // here (same device, same signature rules) separates a broken
-                // payload from a sandbox denial inside the game.
-                void *local = dlopen(path.UTF8String, RTLD_NOW);
-                if (local) {
-                    log(@"local dlopen: ok");
-                    dlclose(local);
-                } else {
-                    const char *why = dlerror();
-                    log([NSString stringWithFormat:@"local dlopen failed: %s", why ? why : "unknown"]);
-                }
-            }
-
             const pid_t pid = FindGamePid();
             if (pid <= 1) { log(@"Standoff2 process not found"); break; }
             log([NSString stringWithFormat:@"Standoff2 pid=%d", (int)pid]);
@@ -243,83 +214,81 @@ static NSString *GameDataContainer(void) {
                  (unsigned long long)(uint64_t)bootstrap,
                  (unsigned long long)slidLoop]);
 
+            // Axiom's sequence: the payload lives in the game's container, the
+            // game receives a sandbox extension for that exact file, and the
+            // remote call runs on a real pthread, not on a bare mach thread.
+            void *consumeAddress = dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
+            char *token = nullptr;
+            if (consumeAddress) {
+                errno = 0;
+                token = sandbox_extension_issue_file_to_process("com.apple.sandbox.executable",
+                                                               path.UTF8String, 0, pid);
+                log([NSString stringWithFormat:@"sandbox extension: %s errno=%d",
+                     token ? "issued" : "failed", errno]);
+            } else {
+                log(@"sandbox_extension_consume symbol unavailable");
+            }
+            mach_vm_address_t remoteToken = 0;
+            if (token && mach_vm_allocate(task, &remoteToken, 0x1000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS)
+                mach_vm_write(task, remoteToken, (vm_offset_t)token, (mach_msg_type_number_t)strlen(token) + 1);
+
+            mach_vm_address_t stack = 0;
+            if (mach_vm_allocate(task, &stack, 0x8000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+                log(@"vm_allocate stack failed");
+                break;
+            }
+
             arm_thread_state64_t state;
             memset(&state, 0, sizeof(state));
-            state.__x[0] = (uint64_t)remotePath;
-            state.__x[1] = (uint64_t)RTLD_NOW;
-            state.__pc = (uint64_t)dlopenAddress;
-            state.__lr = slidLoop ? (uint64_t)slidLoop : (uint64_t)dlsym(RTLD_DEFAULT, "pthread_exit");
             state.__sp = (uint64_t)(stack + 0x7000);
+            state.__lr = slidLoop;
             mach_vm_address_t slot = 0;
-            if (bootstrap && slidLoop) {
-                // A raw mach thread carries no pthread/TLS context and dlopen
-                // needs one. Let libsystem turn this mach thread into a real
-                // pthread whose start routine is dlopen, as Axiom does.
-                if (mach_vm_allocate(task, &slot, 0x1000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
-                    state.__x[0] = (uint64_t)slot;
-                    state.__x[1] = 0;
-                    state.__x[2] = (uint64_t)dlopenAddress;
-                    state.__x[3] = (uint64_t)remotePath;
-                    state.__pc = (uint64_t)bootstrap;
-                }
+            const bool bootstrapReady = bootstrap && slidLoop &&
+                mach_vm_allocate(task, &slot, 0x1000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS;
+            if (bootstrapReady) {
+                const bool firstCallConsume = token && remoteToken && consumeAddress;
+                state.__x[0] = (uint64_t)slot;
+                state.__x[1] = 0;
+                state.__x[2] = firstCallConsume ? (uint64_t)consumeAddress + slide : (uint64_t)dlopenAddress;
+                state.__x[3] = firstCallConsume ? (uint64_t)remoteToken : (uint64_t)remotePath;
+                state.__pc = (uint64_t)bootstrap;
+            } else {
+                state.__pc = (uint64_t)dlopenAddress;
+                state.__x[0] = (uint64_t)remotePath;
+                state.__x[1] = (uint64_t)RTLD_NOW;
             }
 
             thread_t thread = MACH_PORT_NULL;
-            kr = thread_create_running(task, ARM_THREAD_STATE64, (thread_state_t)&state,
-                                       ARM_THREAD_STATE64_COUNT, &thread);
+            kern_return_t kr = thread_create_running(task, ARM_THREAD_STATE64, (thread_state_t)&state,
+                                                     ARM_THREAD_STATE64_COUNT, &thread);
             if (kr != KERN_SUCCESS) { log([NSString stringWithFormat:@"thread_create_running: kr=%d", (int)kr]); break; }
             usleep(300000);
-            if (slot) {
-                uint64_t pthread = 0;
-                if (ReadMemory(task, slot, &pthread, sizeof(pthread)) == KERN_SUCCESS)
-                    log([NSString stringWithFormat:@"bootstrap pthread slot=0x%llx", (unsigned long long)pthread]);
-            }
-            {
-                arm_thread_state64_t observed;
-                memset(&observed, 0, sizeof(observed));
-                mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
-                const kern_return_t stateKr = thread_get_state(thread, ARM_THREAD_STATE64,
-                                                               (thread_state_t)&observed, &observedCount);
-                log([NSString stringWithFormat:@"thread state kr=%d pc=0x%llx x0=0x%llx x1=0x%llx",
-                     (int)stateKr, (unsigned long long)observed.__pc,
-                     (unsigned long long)observed.__x[0], (unsigned long long)observed.__x[1]]);
-            }
-            log([NSString stringWithFormat:@"remote dlopen started: dlopen=0x%llx path=0x%llx",
-                 (unsigned long long)(uint64_t)dlopenAddress, (unsigned long long)remotePath]);
 
-            {
-                // dlopen failed: ask dlerror() inside the game for the reason.
-                arm_thread_state64_t observed;
-                memset(&observed, 0, sizeof(observed));
-                mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
-                if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount) == KERN_SUCCESS &&
-                    observed.__x[0] == 0) {
-                    void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
-                    if (dlerrorAddress && slidLoop) {
-                        thread_suspend(thread);
-                        arm_thread_state64_t probe;
-                        memset(&probe, 0, sizeof(probe));
-                        probe.__pc = (uint64_t)dlerrorAddress + slide;
-                        probe.__lr = slidLoop;
-                        probe.__sp = (uint64_t)(stack + 0x7000);
-                        if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&probe, ARM_THREAD_STATE64_COUNT) == KERN_SUCCESS) {
-                            thread_resume(thread);
-                            usleep(200000);
-                            arm_thread_state64_t afterProbe;
-                            memset(&afterProbe, 0, sizeof(afterProbe));
-                            mach_msg_type_number_t afterCount = ARM_THREAD_STATE64_COUNT;
-                            if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&afterProbe, &afterCount) == KERN_SUCCESS &&
-                                afterProbe.__x[0] > 0x10000) {
-                                char message[256] = {};
-                                if (ReadMemory(task, afterProbe.__x[0], message, sizeof(message) - 1) == KERN_SUCCESS)
-                                    log([NSString stringWithFormat:@"dlerror: %s", message]);
-                            } else {
-                                log([NSString stringWithFormat:@"dlerror returned 0x%llx", (unsigned long long)afterProbe.__x[0]]);
-                            }
-                        }
-                    }
-                }
-            }
+            arm_thread_state64_t observed;
+            memset(&observed, 0, sizeof(observed));
+            mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
+            thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
+            log([NSString stringWithFormat:@"first call: pc=0x%llx x0=0x%llx",
+                 (unsigned long long)observed.__pc, (unsigned long long)observed.__x[0]]);
+
+            // The pthread is parked in the loop now: run dlopen on it.
+            thread_suspend(thread);
+            arm_thread_state64_t second;
+            memset(&second, 0, sizeof(second));
+            second.__x[0] = (uint64_t)remotePath;
+            second.__x[1] = (uint64_t)RTLD_NOW;
+            second.__pc = (uint64_t)dlopenAddress;
+            second.__lr = slidLoop;
+            second.__sp = (uint64_t)(stack + 0x7000);
+            thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&second, ARM_THREAD_STATE64_COUNT);
+            thread_resume(thread);
+            usleep(300000);
+            memset(&observed, 0, sizeof(observed));
+            observedCount = ARM_THREAD_STATE64_COUNT;
+            thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
+            log([NSString stringWithFormat:@"dlopen call: pc=0x%llx x0=0x%llx x1=0x%llx",
+                 (unsigned long long)observed.__pc, (unsigned long long)observed.__x[0],
+                 (unsigned long long)observed.__x[1]]);
 
             BOOL loaded = NO;
             for (int attempt = 0; attempt < 40 && !loaded; ++attempt) {
