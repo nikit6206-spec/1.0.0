@@ -296,7 +296,6 @@ static NSString *GameDataContainer(void) {
                 loaded = HasImage(task, "PulsarMaterials.dylib");
             }
             log(loaded ? @"module loaded in the game" : @"module not seen in the game image list");
-            mach_port_deallocate(mach_task_self(), thread);
             ok = loaded;
         } while (NO);
         dispatch_async(dispatch_get_main_queue(), ^{ completion(ok); });
