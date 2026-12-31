@@ -7,8 +7,8 @@
 #import <string.h>
 #import <unistd.h>
 
-extern int proc_listallpids(void *, int);
-extern int proc_name(int, void *, uint32_t);
+extern "C" int proc_listallpids(void *, int);
+extern "C" int proc_name(int, void *, uint32_t);
 
 namespace {
 
