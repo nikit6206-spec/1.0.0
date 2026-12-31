@@ -4,6 +4,7 @@
 #import <mach-o/dyld_images.h>
 #import <mach/arm/thread_status.h>
 #import <dlfcn.h>
+#import <objc/message.h>
 #import <string.h>
 #import <unistd.h>
 
@@ -93,15 +94,42 @@ task_t TaskForPid(pid_t pid, void (^log)(NSString *)) {
 
 } // namespace
 
+
+static NSString *GameDataContainer(void) {
+    Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+    if (![proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) return nil;
+    id proxy = ((id (*)(id, SEL, id))objc_msgSend)(proxyClass, @selector(applicationProxyForIdentifier:), @"com.axlebolt.standoff2");
+    if (!proxy || ![proxy respondsToSelector:@selector(dataContainerURL)]) return nil;
+    NSURL *url = ((id (*)(id, SEL))objc_msgSend)(proxy, @selector(dataContainerURL));
+    return url.isFileURL ? url.path : nil;
+}
+
 @implementation PulsarInjector
 
 + (void)injectWithLog:(void (^)(NSString *))log completion:(void (^)(BOOL))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL ok = NO;
         do {
-            NSString *path = [[NSBundle mainBundle] pathForResource:@"PulsarMaterials" ofType:@"dylib"];
-            if (!path.length) { log(@"payload missing from app bundle"); break; }
-            log([NSString stringWithFormat:@"payload: %@", path]);
+            NSString *source = [[NSBundle mainBundle] pathForResource:@"PulsarMaterials" ofType:@"dylib"];
+            if (!source.length) { log(@"payload missing from app bundle"); break; }
+            log([NSString stringWithFormat:@"payload: %@", source]);
+
+            // The game can only dlopen files its sandbox allows: its own data
+            // container is one of them, the injector's bundle is not.
+            NSString *container = GameDataContainer();
+            if (!container.length) { log(@"game data container unavailable"); break; }
+            log([NSString stringWithFormat:@"container: %@", container]);
+            NSString *directory = [container stringByAppendingPathComponent:@"Library/Caches/com.pulsar.materials"];
+            NSError *error = nil;
+            [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:&error];
+            NSString *path = [directory stringByAppendingPathComponent:@"PulsarMaterials.dylib"];
+            [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+            if (![[NSFileManager defaultManager] copyItemAtPath:source toPath:path error:&error]) {
+                log([NSString stringWithFormat:@"payload copy failed: %@", error.localizedDescription]);
+                break;
+            }
+            chmod(path.UTF8String, 0644);
+            log([NSString stringWithFormat:@"installed payload: %@", path]);
 
             const pid_t pid = FindGamePid();
             if (pid <= 1) { log(@"Standoff2 process not found"); break; }
