@@ -162,6 +162,19 @@ static NSString *GameDataContainer(void) {
             }
             chmod(path.UTF8String, 0644);
             log([NSString stringWithFormat:@"installed payload: %@", path]);
+            {
+                // Sanity check: can dyld load this exact file at all? Loading it
+                // here (same device, same signature rules) separates a broken
+                // payload from a sandbox denial inside the game.
+                void *local = dlopen(path.UTF8String, RTLD_NOW);
+                if (local) {
+                    log(@"local dlopen: ok");
+                    dlclose(local);
+                } else {
+                    const char *why = dlerror();
+                    log([NSString stringWithFormat:@"local dlopen failed: %s", why ? why : "unknown"]);
+                }
+            }
 
             const pid_t pid = FindGamePid();
             if (pid <= 1) { log(@"Standoff2 process not found"); break; }
