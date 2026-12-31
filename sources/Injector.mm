@@ -9,6 +9,7 @@
 #import <unistd.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <mach/task_info.h>
 #include <spawn.h>
 extern char **environ;
 
@@ -216,11 +217,27 @@ static NSString *GameDataContainer(void) {
             void *consumeAddress = dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
             char *token = nullptr;
             if (consumeAddress) {
+                // The _to_process variant takes an audit token, not a pid; the
+                // _by_pid one is the simple form when it exists.
+                typedef char *(*IssueByPid)(const char *, const char *, uint32_t, pid_t);
+                typedef char *(*IssueByToken)(const char *, const char *, uint32_t, audit_token_t *);
+                IssueByPid byPid = (IssueByPid)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process_by_pid");
+                IssueByToken byToken = (IssueByToken)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process");
                 errno = 0;
-                token = sandbox_extension_issue_file_to_process("com.apple.sandbox.executable",
-                                                               path.UTF8String, 0, pid);
+                if (byPid) {
+                    token = byPid("com.apple.sandbox.executable", path.UTF8String, 0, pid);
+                } else if (byToken) {
+                    audit_token_t audit{};
+                    mach_msg_type_number_t auditCount = TASK_AUDIT_TOKEN_COUNT;
+                    if (task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&audit, &auditCount) == KERN_SUCCESS)
+                        token = byToken("com.apple.sandbox.executable", path.UTF8String, 0, &audit);
+                }
                 log([NSString stringWithFormat:@"sandbox extension: %s errno=%d",
                      token ? "issued" : "failed", errno]);
+                if (token) {
+                    const size_t tokenLength = strnlen(token, 4096);
+                    if (!tokenLength || tokenLength >= 4096) token = nullptr;
+                }
             } else {
                 log(@"sandbox_extension_consume symbol unavailable");
             }
