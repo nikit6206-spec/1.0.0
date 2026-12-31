@@ -189,10 +189,6 @@ static NSString *GameDataContainer(void) {
             kr = mach_vm_write(task, remotePath, (vm_offset_t)utf8, (mach_msg_type_number_t)length);
             if (kr != KERN_SUCCESS) { log([NSString stringWithFormat:@"vm_write path: kr=%d", (int)kr]); break; }
 
-            mach_vm_address_t stack = 0;
-            kr = mach_vm_allocate(task, &stack, 0x8000, VM_FLAGS_ANYWHERE);
-            if (kr != KERN_SUCCESS) { log([NSString stringWithFormat:@"vm_allocate stack: kr=%d", (int)kr]); break; }
-
             void *dlopenAddress = dlsym(RTLD_DEFAULT, "dlopen");
             void *bootstrap = dlsym(RTLD_DEFAULT, "pthread_create_from_mach_thread");
             if (!dlopenAddress) { log(@"dlopen symbol unavailable"); break; }
@@ -259,7 +255,7 @@ static NSString *GameDataContainer(void) {
             }
 
             thread_t thread = MACH_PORT_NULL;
-            kern_return_t kr = thread_create_running(task, ARM_THREAD_STATE64, (thread_state_t)&state,
+            kr = thread_create_running(task, ARM_THREAD_STATE64, (thread_state_t)&state,
                                                      ARM_THREAD_STATE64_COUNT, &thread);
             if (kr != KERN_SUCCESS) { log([NSString stringWithFormat:@"thread_create_running: kr=%d", (int)kr]); break; }
             usleep(300000);
