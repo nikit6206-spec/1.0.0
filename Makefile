@@ -14,6 +14,10 @@ $(APPLICATION_NAME)_RESOURCE_DIRS = ./Resources
 
 include $(THEOS_MAKE_PATH)/application.mk
 
+before-all::
+	@$(MAKE) --no-print-directory -C probe THEOS_PROJECT_DIR="$(CURDIR)/probe" _THEOS_LOCAL_DATA_DIR="$(CURDIR)/probe/.theos" all
+	@cp probe/.theos/obj/PulsarProbe.dylib Resources/PulsarProbe.dylib
+
 after-all::
 	@rm -rf packages
 	@mkdir -p Payload

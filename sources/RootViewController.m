@@ -4,6 +4,7 @@
 @interface RootViewController : UIViewController
 @property (nonatomic, strong) UITextView *logView;
 @property (nonatomic, strong) UIButton *injectButton;
+@property (nonatomic, strong) UIButton *probeButton;
 @property (nonatomic, strong) NSMutableArray<NSString *> *lines;
 @end
 
@@ -31,6 +32,16 @@
     [self.injectButton addTarget:self action:@selector(onInject) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:self.injectButton];
 
+    self.probeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.probeButton setTitle:@"Inject probe (no-op dylib)" forState:UIControlStateNormal];
+    [self.probeButton setTitleColor:[UIColor colorWithRed:0.85 green:0.85 blue:0.9 alpha:1.0] forState:UIControlStateNormal];
+    self.probeButton.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    self.probeButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+    self.probeButton.layer.cornerRadius = 10;
+    self.probeButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.probeButton addTarget:self action:@selector(onProbe) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.probeButton];
+
     self.logView = [[UITextView alloc] init];
     self.logView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
     self.logView.textColor = [UIColor colorWithRed:0.8 green:0.9 blue:0.95 alpha:1.0];
@@ -47,7 +58,11 @@
         [self.injectButton.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20],
         [self.injectButton.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20],
         [self.injectButton.heightAnchor constraintEqualToConstant:52],
-        [self.logView.topAnchor constraintEqualToAnchor:self.injectButton.bottomAnchor constant:16],
+        [self.probeButton.topAnchor constraintEqualToAnchor:self.injectButton.bottomAnchor constant:10],
+        [self.probeButton.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20],
+        [self.probeButton.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20],
+        [self.probeButton.heightAnchor constraintEqualToConstant:44],
+        [self.logView.topAnchor constraintEqualToAnchor:self.probeButton.bottomAnchor constant:12],
         [self.logView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20],
         [self.logView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20],
         [self.logView.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-20],
@@ -63,16 +78,26 @@
     [self.logView scrollRangeToVisible:NSMakeRange(self.logView.text.length, 0)];
 }
 
+- (void)onProbe {
+    [self runWithName:@"PulsarProbe"];
+}
+
 - (void)onInject {
+    [self runWithName:@"PulsarMaterials"];
+}
+
+- (void)runWithName:(NSString *)name {
     self.injectButton.enabled = NO;
-    [self append:@"--- inject ---"];
+    self.probeButton.enabled = NO;
+    [self append:[NSString stringWithFormat:@"--- inject %@ ---", name]];
     __weak typeof(self) weakSelf = self;
-    [PulsarInjector injectWithLog:^(NSString *line) {
+    [PulsarInjector injectPayloadNamed:name withLog:^(NSString *line) {
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf append:line]; });
     } completion:^(BOOL ok) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [weakSelf append:ok ? @"result: module is loaded" : @"result: injection failed"];
             weakSelf.injectButton.enabled = YES;
+            weakSelf.probeButton.enabled = YES;
         });
     }];
 }

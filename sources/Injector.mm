@@ -145,10 +145,14 @@ static NSString *GameDataContainer(void) {
 @implementation PulsarInjector
 
 + (void)injectWithLog:(void (^)(NSString *))log completion:(void (^)(BOOL))completion {
+    [self injectPayloadNamed:@"PulsarMaterials" withLog:log completion:completion];
+}
+
++ (void)injectPayloadNamed:(NSString *)dylibName withLog:(void (^)(NSString *))log completion:(void (^)(BOOL))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL ok = NO;
         do {
-            NSString *source = [[NSBundle mainBundle] pathForResource:@"PulsarMaterials" ofType:@"dylib"];
+            NSString *source = [[NSBundle mainBundle] pathForResource:dylibName ofType:@"dylib"];
             if (!source.length) { log(@"payload missing from app bundle"); break; }
             log([NSString stringWithFormat:@"payload: %@", source]);
 
@@ -160,7 +164,7 @@ static NSString *GameDataContainer(void) {
             NSString *directory = [container stringByAppendingPathComponent:@"Library/Caches/com.pulsar.materials"];
             NSError *error = nil;
             [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:&error];
-            NSString *path = [directory stringByAppendingPathComponent:@"PulsarMaterials.dylib"];
+            NSString *path = [directory stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
             [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
             if (![[NSFileManager defaultManager] copyItemAtPath:source toPath:path error:&error]) {
                 log([NSString stringWithFormat:@"payload copy failed: %@", error.localizedDescription]);
@@ -176,7 +180,7 @@ static NSString *GameDataContainer(void) {
             task_t task = TaskForPid(pid, log);
             if (!MACH_PORT_VALID(task)) { log(@"no task port; giving up"); break; }
 
-            if (HasImage(task, "PulsarMaterials.dylib")) {
+            if (HasImage(task, [dylibName stringByAppendingString:@".dylib"].UTF8String)) {
                 log(@"module already loaded in the game");
                 ok = YES;
                 break;
@@ -308,7 +312,7 @@ static NSString *GameDataContainer(void) {
             BOOL loaded = NO;
             for (int attempt = 0; attempt < 40 && !loaded; ++attempt) {
                 usleep(100000);
-                loaded = HasImage(task, "PulsarMaterials.dylib");
+                loaded = HasImage(task, [dylibName stringByAppendingString:@".dylib"].UTF8String);
             }
             log(loaded ? @"module loaded in the game" : @"module not seen in the game image list");
             ok = loaded;
