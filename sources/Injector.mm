@@ -284,6 +284,9 @@ static NSString *GameDataContainer(void) {
                 log([NSString stringWithFormat:@"remote call fn=0x%llx pc=0x%llx x0=0x%llx",
                      (unsigned long long)fn, (unsigned long long)observed.__pc,
                      (unsigned long long)observed.__x[0]]);
+                // The call is done: the thread is parked in our loop, so it must
+                // not stay behind as a spinning thread inside the game.
+                thread_terminate(thread);
                 mach_port_deallocate(mach_task_self(), thread);
                 return observed.__x[0];
             };
@@ -315,6 +318,7 @@ static NSString *GameDataContainer(void) {
                 loaded = HasImage(task, [dylibName stringByAppendingString:@".dylib"].UTF8String);
             }
             log(loaded ? @"module loaded in the game" : @"module not seen in the game image list");
+            mach_port_deallocate(mach_task_self(), task);
             ok = loaded;
         } while (NO);
         dispatch_async(dispatch_get_main_queue(), ^{ completion(ok); });
