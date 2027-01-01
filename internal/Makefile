@@ -6,5 +6,5 @@ TWEAK_NAME = PulsarInternal
 PulsarInternal_USE_MODULES = 0
 PulsarInternal_FILES = Internal.mm
 PulsarInternal_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
-PulsarInternal_FRAMEWORKS = UIKit Foundation QuartzCore
+PulsarInternal_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics
 include $(THEOS_MAKE_PATH)/tweak.mk
