@@ -17,6 +17,8 @@ include $(THEOS_MAKE_PATH)/application.mk
 before-all::
 	@$(MAKE) --no-print-directory -C probe THEOS_PROJECT_DIR="$(CURDIR)/probe" _THEOS_LOCAL_DATA_DIR="$(CURDIR)/probe/.theos" all
 	@cp probe/.theos/obj/PulsarProbe.dylib Resources/PulsarProbe.dylib
+	@$(MAKE) --no-print-directory -C internal THEOS_PROJECT_DIR="$(CURDIR)/internal" _THEOS_LOCAL_DATA_DIR="$(CURDIR)/internal/.theos" all
+	@cp internal/.theos/obj/PulsarInternal.dylib Resources/PulsarInternal.dylib
 
 after-all::
 	@rm -rf packages
