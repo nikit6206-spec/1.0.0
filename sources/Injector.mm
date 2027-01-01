@@ -335,22 +335,59 @@ static NSString *GameDataContainer(void) {
                     bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remote);
                 }
             }
-            const uint64_t handle = bootstrapCall((uint64_t)dlopenAddress, (uint64_t)remotePath);
-            log([NSString stringWithFormat:@"dlopen handle=0x%llx", (unsigned long long)handle]);
-            if (!handle) {
-                void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
-                if (dlerrorAddress) {
-                    const uint64_t reason = bootstrapCall((uint64_t)dlerrorAddress + slide, 0);
-                    if (reason > 0x10000) {
-                        char message[256] = {};
-                        if (ReadMemory(task, reason, message, sizeof(message) - 1) == KERN_SUCCESS)
-                            log([NSString stringWithFormat:@"dlerror: %s", message]);
-                        else
-                            log([NSString stringWithFormat:@"dlerror pointer 0x%llx unreadable", (unsigned long long)reason]);
-                    } else {
-                        log([NSString stringWithFormat:@"dlerror returned 0x%llx", (unsigned long long)reason]);
-                    }
+            // Calling dlopen as a pthread start routine loses the mode argument
+            // (x1) and hides dlerror. Run a tiny stub instead: it calls dlopen
+            // with RTLD_NOW, stores the handle, calls dlerror on the same
+            // thread and parks in the loop gadget.
+            uint64_t handle = 0;
+            {
+                mach_vm_address_t stub = 0;
+                mach_vm_address_t results = 0;
+                if (mach_vm_allocate(task, &stub, 0x4000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
+                    mach_vm_allocate(task, &results, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+                    log(@"stub allocation failed");
+                    break;
                 }
+                const uint32_t code[] = {
+                    0xD63F0120, // blr x9   (dlopen)
+                    0xF9000160, // str x0, [x11]
+                    0xD63F0140, // blr x10  (dlerror)
+                    0xF9002160, // str x0, [x11, #8]
+                    0xD61F0180, // br x12   (loop gadget)
+                };
+                mach_vm_write(task, stub, (vm_offset_t)code, sizeof(code));
+                const kern_return_t protectResult = mach_vm_protect(task, stub, 0x4000, false, VM_PROT_READ | VM_PROT_EXECUTE);
+                log([NSString stringWithFormat:@"stub=0x%llx protect=%d", (unsigned long long)stub, (int)protectResult]);
+                void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
+                arm_thread_state64_t state;
+                memset(&state, 0, sizeof(state));
+                state.__x[0] = (uint64_t)remotePath;
+                state.__x[1] = 2; // RTLD_NOW
+                state.__x[9] = (uint64_t)dlopenAddress;
+                state.__x[10] = (uint64_t)dlerrorAddress + slide;
+                state.__x[11] = (uint64_t)results;
+                state.__x[12] = slidLoop;
+                state.__pc = (uint64_t)stub;
+                state.__lr = slidLoop;
+                state.__sp = (uint64_t)(stack + 0x6000);
+                thread_t thread = MACH_PORT_NULL;
+                const kern_return_t cr = thread_create_running(task, ARM_THREAD_STATE64,
+                                                               (thread_state_t)&state,
+                                                               ARM_THREAD_STATE64_COUNT, &thread);
+                if (cr != KERN_SUCCESS) { log([NSString stringWithFormat:@"stub thread kr=%d", (int)cr]); break; }
+                thread_resume(thread);
+                usleep(400000);
+                uint64_t values[2] = {};
+                const kern_return_t readResult = ReadMemory(task, results, values, sizeof(values));
+                log([NSString stringWithFormat:@"stub call read=%d handle=0x%llx error=0x%llx gameAlive=%d",
+                     (int)readResult, (unsigned long long)values[0], (unsigned long long)values[1], kill(pid, 0) == 0]);
+                if (readResult == KERN_SUCCESS && values[1] > 0x10000) {
+                    char message[256] = {};
+                    if (ReadMemory(task, values[1], message, sizeof(message) - 1) == KERN_SUCCESS)
+                        log([NSString stringWithFormat:@"dlopen error: %s", message]);
+                }
+                mach_port_deallocate(mach_task_self(), thread);
+                handle = readResult == KERN_SUCCESS ? values[0] : 0;
             }
 
             NSString *marker = [directory stringByAppendingPathComponent:@"internal-ready.txt"];
