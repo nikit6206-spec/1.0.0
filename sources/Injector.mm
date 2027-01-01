@@ -347,6 +347,81 @@ static NSString *GameDataContainer(void) {
                 return observed.__x[0];
             };
 
+            if (consumeAddress) {
+                // The _to_process variant takes an audit token, not a pid; the
+                // _by_pid one is the simple form when it exists.
+                typedef char *(*IssueByPid)(const char *, const char *, uint32_t, pid_t);
+                typedef char *(*IssueByToken)(const char *, const char *, uint32_t, audit_token_t *);
+                IssueByPid byPid = (IssueByPid)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process_by_pid");
+                IssueByToken byToken = (IssueByToken)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process");
+                errno = 0;
+                if (byPid) {
+                    token = byPid("com.apple.sandbox.executable", path.UTF8String, 0, pid);
+                } else if (byToken) {
+                    audit_token_t audit{};
+                    mach_msg_type_number_t auditCount = TASK_AUDIT_TOKEN_COUNT;
+                    if (task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&audit, &auditCount) == KERN_SUCCESS)
+                        token = byToken("com.apple.sandbox.executable", path.UTF8String, 0, &audit);
+                }
+                log([NSString stringWithFormat:@"sandbox extension: %s errno=%d",
+                     token ? "issued" : "failed", errno]);
+                if (token) {
+                    const size_t tokenLength = strnlen(token, 4096);
+                    if (!tokenLength || tokenLength >= 4096) token = nullptr;
+                }
+            } else {
+                log(@"sandbox_extension_consume symbol unavailable");
+            }
+            mach_vm_address_t remoteToken = 0;
+            if (token) {
+                const kern_return_t allocateResult = mach_vm_allocate(task, &remoteToken, 0x1000, VM_FLAGS_ANYWHERE);
+                const kern_return_t writeResult = allocateResult == KERN_SUCCESS
+                    ? mach_vm_write(task, remoteToken, (vm_offset_t)token, (mach_msg_type_number_t)strlen(token) + 1)
+                    : allocateResult;
+                log([NSString stringWithFormat:@"token page: token=0x%llx len=%zu allocate=%d write=%d",
+                     (unsigned long long)remoteToken, strlen(token), (int)allocateResult, (int)writeResult]);
+            }
+
+            mach_vm_address_t stack = 0;
+            const kern_return_t stackResult = mach_vm_allocate(task, &stack, 0x8000, VM_FLAGS_ANYWHERE);
+            log([NSString stringWithFormat:@"stack page: 0x%llx kr=%d", (unsigned long long)stack, (int)stackResult]);
+            if (stackResult != KERN_SUCCESS) break;
+
+            // Every remote call needs a fresh mach thread: the bootstrap turns
+            // the thread into a pthread that exits as soon as its start routine
+            // returns, so one thread serves exactly one call.
+            auto bootstrapCall = [&](uint64_t fn, uint64_t arg) -> uint64_t {
+                mach_vm_address_t slot = 0;
+                if (!bootstrap || !slidLoop ||
+                    mach_vm_allocate(task, &slot, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
+                arm_thread_state64_t state;
+                memset(&state, 0, sizeof(state));
+                state.__x[0] = (uint64_t)slot;
+                state.__x[1] = 0;
+                state.__x[2] = fn;
+                state.__x[3] = arg;
+                state.__pc = (uint64_t)bootstrap;
+                state.__lr = slidLoop;
+                state.__sp = (uint64_t)(stack + 0x7000);
+                thread_t thread = MACH_PORT_NULL;
+                const kern_return_t cr = thread_create_running(task, ARM_THREAD_STATE64,
+                                                               (thread_state_t)&state,
+                                                               ARM_THREAD_STATE64_COUNT, &thread);
+                if (cr != KERN_SUCCESS) { log([NSString stringWithFormat:@"thread_create_running kr=%d", (int)cr]); return 0; }
+                usleep(300000);
+                arm_thread_state64_t observed;
+                memset(&observed, 0, sizeof(observed));
+                mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
+                thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
+                log([NSString stringWithFormat:@"remote call fn=0x%llx slot=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx x0=0x%llx gameAlive=%d",
+                     (unsigned long long)fn, (unsigned long long)slot,
+                     (unsigned long long)observed.__pc, (unsigned long long)observed.__lr,
+                     (unsigned long long)observed.__sp, (unsigned long long)observed.__x[0],
+                     kill(pid, 0) == 0]);
+                mach_port_deallocate(mach_task_self(), thread);
+                return observed.__x[0];
+            };
+
             // The pthread dies as soon as the start routine returns, so its
             // registers are gone before we can read them. A tiny arm64
             // trampoline inside the game stores the return value into a slot
@@ -412,7 +487,11 @@ static NSString *GameDataContainer(void) {
                     bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remote);
                 }
             }
-            const uint64_t handle = callThroughTrampoline((uint64_t)dlopenAddress, (uint64_t)remotePath, (uint64_t)RTLD_NOW, "dlopen");
+            // The hand-written trampoline called dlopen with an unsigned return
+            // address, which arm64e pointer authentication punishes by killing
+            // the process. Use the libsystem bootstrap path again: it calls the
+            // routine with properly signed code.
+            const uint64_t handle = bootstrapCall((uint64_t)dlopenAddress, (uint64_t)remotePath);
             log([NSString stringWithFormat:@"dlopen handle=0x%llx", (unsigned long long)handle]);
             if (!handle) {
                 void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
