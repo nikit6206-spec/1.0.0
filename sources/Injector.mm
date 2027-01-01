@@ -289,6 +289,21 @@ static NSString *GameDataContainer(void) {
             }
             const uint64_t handle = bootstrapCall((uint64_t)dlopenAddress, (uint64_t)remotePath);
             log([NSString stringWithFormat:@"dlopen handle=0x%llx", (unsigned long long)handle]);
+            if (!handle) {
+                void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
+                if (dlerrorAddress) {
+                    const uint64_t reason = bootstrapCall((uint64_t)dlerrorAddress + slide, 0);
+                    if (reason > 0x10000) {
+                        char message[256] = {};
+                        if (ReadMemory(task, reason, message, sizeof(message) - 1) == KERN_SUCCESS)
+                            log([NSString stringWithFormat:@"dlerror: %s", message]);
+                        else
+                            log([NSString stringWithFormat:@"dlerror pointer 0x%llx unreadable", (unsigned long long)reason]);
+                    } else {
+                        log([NSString stringWithFormat:@"dlerror returned 0x%llx", (unsigned long long)reason]);
+                    }
+                }
+            }
 
             BOOL loaded = NO;
             for (int attempt = 0; attempt < 40 && !loaded; ++attempt) {
