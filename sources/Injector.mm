@@ -349,21 +349,23 @@ static NSString *GameDataContainer(void) {
                 if (mach_vm_allocate(task, &code, 0x4000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
                 if (mach_vm_allocate(task, &result, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
                 unsigned char buffer[0x40] = {};
+                // Layout (each literal is 8 bytes, no overlaps):
+                //   0x1C arg0 | 0x24 fn | 0x2C arg1 | 0x34 result slot
                 const uint32_t instructions[7] = {
-                    0x580000E0u, // ldr x0, [pc, #0x1C]
-                    0x58000101u, // ldr x1, [pc, #0x20]
-                    0x58000110u, // ldr x16, [pc, #0x20]
-                    0x58000131u, // ldr x17, [pc, #0x24]
+                    0x580000E0u, // ldr x0,  [pc, #0x1C] -> 0x1C arg0
+                    0x58000141u, // ldr x1,  [pc, #0x28] -> 0x2C arg1
+                    0x580000F0u, // ldr x16, [pc, #0x1C] -> 0x24 fn
+                    0x58000151u, // ldr x17, [pc, #0x28] -> 0x34 slot
                     0xD63F0200u, // blr x16
                     0xF9000220u, // str x0, [x17]
                     0x14000000u, // b .
                 };
                 memcpy(buffer, instructions, sizeof(instructions));
                 memcpy(buffer + 0x1C, &arg0, sizeof(arg0));
-                memcpy(buffer + 0x24, &arg1, sizeof(arg1));
-                memcpy(buffer + 0x28, &fn, sizeof(fn));
+                memcpy(buffer + 0x24, &fn, sizeof(fn));
+                memcpy(buffer + 0x2C, &arg1, sizeof(arg1));
                 const uint64_t slot = result;
-                memcpy(buffer + 0x30, &slot, sizeof(slot));
+                memcpy(buffer + 0x34, &slot, sizeof(slot));
                 if (mach_vm_write(task, code, (vm_offset_t)buffer, sizeof(buffer)) != KERN_SUCCESS) return 0;
                 if (mach_vm_protect(task, code, 0x4000, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS) return 0;
                 bootstrapCall(code, 0);

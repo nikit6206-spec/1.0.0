@@ -6,6 +6,7 @@
 @property (nonatomic, strong) UIButton *injectButton;
 @property (nonatomic, strong) UIButton *probeButton;
 @property (nonatomic, strong) UIButton *internalButton;
+@property (nonatomic, strong) UIButton *exportButton;
 @property (nonatomic, strong) NSMutableArray<NSString *> *lines;
 @end
 
@@ -53,6 +54,16 @@
     [self.internalButton addTarget:self action:@selector(onInternal) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:self.internalButton];
 
+    self.exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.exportButton setTitle:@"Export log" forState:UIControlStateNormal];
+    [self.exportButton setTitleColor:[UIColor colorWithRed:0.85 green:0.85 blue:0.9 alpha:1.0] forState:UIControlStateNormal];
+    self.exportButton.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    self.exportButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+    self.exportButton.layer.cornerRadius = 10;
+    self.exportButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.exportButton addTarget:self action:@selector(onExport) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.exportButton];
+
     self.logView = [[UITextView alloc] init];
     self.logView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
     self.logView.textColor = [UIColor colorWithRed:0.8 green:0.9 blue:0.95 alpha:1.0];
@@ -77,7 +88,11 @@
         [self.probeButton.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20],
         [self.probeButton.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20],
         [self.probeButton.heightAnchor constraintEqualToConstant:44],
-        [self.logView.topAnchor constraintEqualToAnchor:self.probeButton.bottomAnchor constant:12],
+        [self.exportButton.topAnchor constraintEqualToAnchor:self.probeButton.bottomAnchor constant:10],
+        [self.exportButton.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20],
+        [self.exportButton.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20],
+        [self.exportButton.heightAnchor constraintEqualToConstant:40],
+        [self.logView.topAnchor constraintEqualToAnchor:self.exportButton.bottomAnchor constant:10],
         [self.logView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20],
         [self.logView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20],
         [self.logView.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-20],
@@ -87,10 +102,28 @@
 }
 
 - (void)append:(NSString *)line {
-    [self.lines addObject:line];
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"HH:mm:ss.SSS";
+    [self.lines addObject:[NSString stringWithFormat:@"%@ %@", [formatter stringFromDate:[NSDate date]], line]];
     if (self.lines.count > 400) [self.lines removeObjectAtIndex:0];
     self.logView.text = [self.lines componentsJoinedByString:@"\n"];
     [self.logView scrollRangeToVisible:NSMakeRange(self.logView.text.length, 0)];
+}
+
+- (void)onExport {
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"yyyyMMdd-HHmmss";
+    NSString *name = [NSString stringWithFormat:@"pulsar-injector-%@.txt", [formatter stringFromDate:[NSDate date]]];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+    NSString *text = [self.lines componentsJoinedByString:@"\n"];
+    if (![text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+        [self append:@"export failed"];
+        return;
+    }
+    [self append:[NSString stringWithFormat:@"exported: %@", path]];
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[ [NSURL fileURLWithPath:path] ] applicationActivities:nil];
+    share.popoverPresentationController.sourceView = self.exportButton;
+    [self presentViewController:share animated:YES completion:nil];
 }
 
 - (void)onInternal {
