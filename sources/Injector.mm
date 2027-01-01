@@ -135,6 +135,7 @@ task_t TaskForPid(pid_t pid, void (^log)(NSString *)) {
 
 
 #include <mach-o/loader.h>
+#include <strings.h>
 
 // libjailbreak exposes a trust-cache registration API; dyld refuses our dylib
 // without it. Walk the library's own symbol table and log candidate names.
