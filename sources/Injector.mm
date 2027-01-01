@@ -163,10 +163,6 @@ static BOOL TrustPayloadWithJailbreak(NSString *payloadPath, void (^log)(NSStrin
         if (!trust) { log(@"jbclient_trust_file_by_path missing"); continue; }
         const int result = trust(payloadPath.UTF8String);
         log([NSString stringWithFormat:@"trust payload -> %d", result]);
-        dlerror();
-        void *selfHandle = dlopen(payloadPath.UTF8String, RTLD_NOW);
-        const char *selfError = dlerror();
-        log([NSString stringWithFormat:@"self dlopen -> %s error=%s", selfHandle ? "ok" : "null", selfError ? selfError : "(none)"]);
         return result == 0;
     }
     log(@"no libjailbreak found");
@@ -335,47 +331,49 @@ static NSString *GameDataContainer(void) {
                     bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remote);
                 }
             }
-            // Calling dlopen as a pthread start routine loses the mode argument
-            // (x1) and hides dlerror. Run a tiny stub instead: it calls dlopen
-            // with RTLD_NOW, stores the handle, calls dlerror on the same
-            // thread and parks in the loop gadget.
+            // dlopen needs a real pthread (TLS), and it needs x1 to carry
+            // RTLD_NOW. So the pthread start routine is a small stub that
+            // loads its arguments from a context block, calls dlopen, then
+            // dlerror on the same thread and stores both results.
             uint64_t handle = 0;
             {
                 mach_vm_address_t stub = 0;
                 mach_vm_address_t results = 0;
+                mach_vm_address_t context = 0;
                 if (mach_vm_allocate(task, &stub, 0x4000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
-                    mach_vm_allocate(task, &results, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+                    mach_vm_allocate(task, &results, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
+                    mach_vm_allocate(task, &context, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
                     log(@"stub allocation failed");
                     break;
                 }
                 const uint32_t code[] = {
-                    0xD63F0120, // blr x9   (dlopen)
+                    0xAA0003ED, // mov x13, x0        (context pointer)
+                    0xF94015A0, // ldr x0, [x13, #40] (payload path)
+                    0xF94011A1, // ldr x1, [x13, #32] (RTLD_NOW)
+                    0xF94001A9, // ldr x9, [x13, #0]  (dlopen)
+                    0xD63F0120, // blr x9
+                    0xF94009AB, // ldr x11, [x13, #16] (results)
                     0xF9000160, // str x0, [x11]
-                    0xD63F0140, // blr x10  (dlerror)
+                    0xF94005AA, // ldr x10, [x13, #8] (dlerror)
+                    0xD63F0140, // blr x10
                     0xF9002160, // str x0, [x11, #8]
-                    0xD61F0180, // br x12   (loop gadget)
+                    0xF9400DAC, // ldr x12, [x13, #24] (loop gadget)
+                    0xD61F0180, // br x12
                 };
                 mach_vm_write(task, stub, (vm_offset_t)code, sizeof(code));
                 const kern_return_t protectResult = mach_vm_protect(task, stub, 0x4000, false, VM_PROT_READ | VM_PROT_EXECUTE);
-                log([NSString stringWithFormat:@"stub=0x%llx protect=%d", (unsigned long long)stub, (int)protectResult]);
                 void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
-                arm_thread_state64_t state;
-                memset(&state, 0, sizeof(state));
-                state.__x[0] = (uint64_t)remotePath;
-                state.__x[1] = 2; // RTLD_NOW
-                state.__x[9] = (uint64_t)dlopenAddress;
-                state.__x[10] = (uint64_t)dlerrorAddress + slide;
-                state.__x[11] = (uint64_t)results;
-                state.__x[12] = slidLoop;
-                state.__pc = (uint64_t)stub;
-                state.__lr = slidLoop;
-                state.__sp = (uint64_t)(stack + 0x6000);
-                thread_t thread = MACH_PORT_NULL;
-                const kern_return_t cr = thread_create_running(task, ARM_THREAD_STATE64,
-                                                               (thread_state_t)&state,
-                                                               ARM_THREAD_STATE64_COUNT, &thread);
-                if (cr != KERN_SUCCESS) { log([NSString stringWithFormat:@"stub thread kr=%d", (int)cr]); break; }
-                thread_resume(thread);
+                const uint64_t fields[6] = {
+                    (uint64_t)dlopenAddress,
+                    (uint64_t)dlerrorAddress + slide,
+                    (uint64_t)results,
+                    slidLoop,
+                    2,
+                    (uint64_t)remotePath,
+                };
+                mach_vm_write(task, context, (vm_offset_t)fields, sizeof(fields));
+                log([NSString stringWithFormat:@"stub=0x%llx protect=%d", (unsigned long long)stub, (int)protectResult]);
+                bootstrapCall((uint64_t)stub, (uint64_t)context);
                 usleep(400000);
                 uint64_t values[2] = {};
                 const kern_return_t readResult = ReadMemory(task, results, values, sizeof(values));
@@ -386,7 +384,6 @@ static NSString *GameDataContainer(void) {
                     if (ReadMemory(task, values[1], message, sizeof(message) - 1) == KERN_SUCCESS)
                         log([NSString stringWithFormat:@"dlopen error: %s", message]);
                 }
-                mach_port_deallocate(mach_task_self(), thread);
                 handle = readResult == KERN_SUCCESS ? values[0] : 0;
             }
 
