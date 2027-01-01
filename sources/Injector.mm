@@ -17,6 +17,7 @@ extern char **environ;
 extern "C" kern_return_t mach_vm_read_overwrite(vm_map_t, mach_vm_address_t, mach_vm_size_t, mach_vm_address_t, mach_vm_size_t *);
 extern "C" kern_return_t mach_vm_write(vm_map_t, mach_vm_address_t, vm_offset_t, mach_msg_type_number_t);
 extern "C" kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
+extern "C" kern_return_t mach_vm_protect(vm_map_t, mach_vm_address_t, mach_vm_size_t, boolean_t, vm_prot_t);
 extern "C" char *sandbox_extension_issue_file_to_process(const char *extension_class, const char *path, uint32_t flags, pid_t pid);
 extern "C" int64_t sandbox_extension_consume(const char *extension);
 extern "C" int proc_listallpids(void *, int);
@@ -339,6 +340,40 @@ static NSString *GameDataContainer(void) {
                 return observed.__x[0];
             };
 
+            // The pthread dies as soon as the start routine returns, so its
+            // registers are gone before we can read them. A tiny arm64
+            // trampoline inside the game stores the return value into a slot
+            // we own and then parks in a loop.
+            auto callThroughTrampoline = [&](uint64_t fn, uint64_t arg0, uint64_t arg1, const char *what) -> uint64_t {
+                mach_vm_address_t code = 0, result = 0;
+                if (mach_vm_allocate(task, &code, 0x4000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
+                if (mach_vm_allocate(task, &result, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
+                unsigned char buffer[0x40] = {};
+                const uint32_t instructions[7] = {
+                    0x580000E0u, // ldr x0, [pc, #0x1C]
+                    0x58000101u, // ldr x1, [pc, #0x20]
+                    0x58000110u, // ldr x16, [pc, #0x20]
+                    0x58000131u, // ldr x17, [pc, #0x24]
+                    0xD63F0200u, // blr x16
+                    0xF9000220u, // str x0, [x17]
+                    0x14000000u, // b .
+                };
+                memcpy(buffer, instructions, sizeof(instructions));
+                memcpy(buffer + 0x1C, &arg0, sizeof(arg0));
+                memcpy(buffer + 0x24, &arg1, sizeof(arg1));
+                memcpy(buffer + 0x28, &fn, sizeof(fn));
+                const uint64_t slot = result;
+                memcpy(buffer + 0x30, &slot, sizeof(slot));
+                if (mach_vm_write(task, code, (vm_offset_t)buffer, sizeof(buffer)) != KERN_SUCCESS) return 0;
+                if (mach_vm_protect(task, code, 0x4000, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS) return 0;
+                bootstrapCall(code, 0);
+                usleep(500000);
+                uint64_t value = 0;
+                ReadMemory(task, result, &value, sizeof(value));
+                log([NSString stringWithFormat:@"trampoline %s -> 0x%llx", what, (unsigned long long)value]);
+                return value;
+            };
+
             if (consumeAddress) {
                 // Reading the payload may need either the executable grant or
                 // the plain read grant; issue both and consume both.
@@ -364,7 +399,7 @@ static NSString *GameDataContainer(void) {
                     bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remote);
                 }
             }
-            const uint64_t handle = bootstrapCall((uint64_t)dlopenAddress, (uint64_t)remotePath);
+            const uint64_t handle = callThroughTrampoline((uint64_t)dlopenAddress, (uint64_t)remotePath, (uint64_t)RTLD_NOW, "dlopen");
             log([NSString stringWithFormat:@"dlopen handle=0x%llx", (unsigned long long)handle]);
             if (!handle) {
                 void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
