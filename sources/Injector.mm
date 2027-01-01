@@ -298,6 +298,8 @@ static NSString *GameDataContainer(void) {
                                                                (thread_state_t)&state,
                                                                ARM_THREAD_STATE64_COUNT, &thread);
                 if (cr != KERN_SUCCESS) { log([NSString stringWithFormat:@"thread_create_running kr=%d", (int)cr]); return 0; }
+                const kern_return_t resumeResult = thread_resume(thread);
+                log([NSString stringWithFormat:@"thread created port=0x%x resume=%d", thread, (int)resumeResult]);
                 usleep(300000);
                 arm_thread_state64_t observed;
                 memset(&observed, 0, sizeof(observed));
