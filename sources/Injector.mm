@@ -271,41 +271,6 @@ static NSString *GameDataContainer(void) {
             // game receives a sandbox extension for that exact file, and the
             // remote call runs on a real pthread, not on a bare mach thread.
             void *consumeAddress = dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
-            char *token = nullptr;
-            if (consumeAddress) {
-                // The _to_process variant takes an audit token, not a pid; the
-                // _by_pid one is the simple form when it exists.
-                typedef char *(*IssueByPid)(const char *, const char *, uint32_t, pid_t);
-                typedef char *(*IssueByToken)(const char *, const char *, uint32_t, audit_token_t *);
-                IssueByPid byPid = (IssueByPid)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process_by_pid");
-                IssueByToken byToken = (IssueByToken)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process");
-                errno = 0;
-                if (byPid) {
-                    token = byPid("com.apple.sandbox.executable", path.UTF8String, 0, pid);
-                } else if (byToken) {
-                    audit_token_t audit{};
-                    mach_msg_type_number_t auditCount = TASK_AUDIT_TOKEN_COUNT;
-                    if (task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&audit, &auditCount) == KERN_SUCCESS)
-                        token = byToken("com.apple.sandbox.executable", path.UTF8String, 0, &audit);
-                }
-                log([NSString stringWithFormat:@"sandbox extension: %s errno=%d",
-                     token ? "issued" : "failed", errno]);
-                if (token) {
-                    const size_t tokenLength = strnlen(token, 4096);
-                    if (!tokenLength || tokenLength >= 4096) token = nullptr;
-                }
-            } else {
-                log(@"sandbox_extension_consume symbol unavailable");
-            }
-            mach_vm_address_t remoteToken = 0;
-            if (token) {
-                const kern_return_t allocateResult = mach_vm_allocate(task, &remoteToken, 0x1000, VM_FLAGS_ANYWHERE);
-                const kern_return_t writeResult = allocateResult == KERN_SUCCESS
-                    ? mach_vm_write(task, remoteToken, (vm_offset_t)token, (mach_msg_type_number_t)strlen(token) + 1)
-                    : allocateResult;
-                log([NSString stringWithFormat:@"token page: token=0x%llx len=%zu allocate=%d write=%d",
-                     (unsigned long long)remoteToken, strlen(token), (int)allocateResult, (int)writeResult]);
-            }
 
             mach_vm_address_t stack = 0;
             const kern_return_t stackResult = mach_vm_allocate(task, &stack, 0x8000, VM_FLAGS_ANYWHERE);
@@ -345,133 +310,19 @@ static NSString *GameDataContainer(void) {
                      kill(pid, 0) == 0]);
                 mach_port_deallocate(mach_task_self(), thread);
                 return observed.__x[0];
-            };
-
-            if (consumeAddress) {
-                // The _to_process variant takes an audit token, not a pid; the
-                // _by_pid one is the simple form when it exists.
-                typedef char *(*IssueByPid)(const char *, const char *, uint32_t, pid_t);
-                typedef char *(*IssueByToken)(const char *, const char *, uint32_t, audit_token_t *);
-                IssueByPid byPid = (IssueByPid)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process_by_pid");
-                IssueByToken byToken = (IssueByToken)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process");
-                errno = 0;
-                if (byPid) {
-                    token = byPid("com.apple.sandbox.executable", path.UTF8String, 0, pid);
-                } else if (byToken) {
-                    audit_token_t audit{};
-                    mach_msg_type_number_t auditCount = TASK_AUDIT_TOKEN_COUNT;
-                    if (task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&audit, &auditCount) == KERN_SUCCESS)
-                        token = byToken("com.apple.sandbox.executable", path.UTF8String, 0, &audit);
-                }
-                log([NSString stringWithFormat:@"sandbox extension: %s errno=%d",
-                     token ? "issued" : "failed", errno]);
-                if (token) {
-                    const size_t tokenLength = strnlen(token, 4096);
-                    if (!tokenLength || tokenLength >= 4096) token = nullptr;
-                }
-            } else {
-                log(@"sandbox_extension_consume symbol unavailable");
-            }
-            mach_vm_address_t remoteToken = 0;
-            if (token) {
-                const kern_return_t allocateResult = mach_vm_allocate(task, &remoteToken, 0x1000, VM_FLAGS_ANYWHERE);
-                const kern_return_t writeResult = allocateResult == KERN_SUCCESS
-                    ? mach_vm_write(task, remoteToken, (vm_offset_t)token, (mach_msg_type_number_t)strlen(token) + 1)
-                    : allocateResult;
-                log([NSString stringWithFormat:@"token page: token=0x%llx len=%zu allocate=%d write=%d",
-                     (unsigned long long)remoteToken, strlen(token), (int)allocateResult, (int)writeResult]);
-            }
-
-            mach_vm_address_t stack = 0;
-            const kern_return_t stackResult = mach_vm_allocate(task, &stack, 0x8000, VM_FLAGS_ANYWHERE);
-            log([NSString stringWithFormat:@"stack page: 0x%llx kr=%d", (unsigned long long)stack, (int)stackResult]);
-            if (stackResult != KERN_SUCCESS) break;
-
-            // Every remote call needs a fresh mach thread: the bootstrap turns
-            // the thread into a pthread that exits as soon as its start routine
-            // returns, so one thread serves exactly one call.
-            auto bootstrapCall = [&](uint64_t fn, uint64_t arg) -> uint64_t {
-                mach_vm_address_t slot = 0;
-                if (!bootstrap || !slidLoop ||
-                    mach_vm_allocate(task, &slot, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
-                arm_thread_state64_t state;
-                memset(&state, 0, sizeof(state));
-                state.__x[0] = (uint64_t)slot;
-                state.__x[1] = 0;
-                state.__x[2] = fn;
-                state.__x[3] = arg;
-                state.__pc = (uint64_t)bootstrap;
-                state.__lr = slidLoop;
-                state.__sp = (uint64_t)(stack + 0x7000);
-                thread_t thread = MACH_PORT_NULL;
-                const kern_return_t cr = thread_create_running(task, ARM_THREAD_STATE64,
-                                                               (thread_state_t)&state,
-                                                               ARM_THREAD_STATE64_COUNT, &thread);
-                if (cr != KERN_SUCCESS) { log([NSString stringWithFormat:@"thread_create_running kr=%d", (int)cr]); return 0; }
-                usleep(300000);
-                arm_thread_state64_t observed;
-                memset(&observed, 0, sizeof(observed));
-                mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
-                thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
-                log([NSString stringWithFormat:@"remote call fn=0x%llx slot=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx x0=0x%llx gameAlive=%d",
-                     (unsigned long long)fn, (unsigned long long)slot,
-                     (unsigned long long)observed.__pc, (unsigned long long)observed.__lr,
-                     (unsigned long long)observed.__sp, (unsigned long long)observed.__x[0],
-                     kill(pid, 0) == 0]);
-                mach_port_deallocate(mach_task_self(), thread);
-                return observed.__x[0];
-            };
-
-            // The pthread dies as soon as the start routine returns, so its
-            // registers are gone before we can read them. A tiny arm64
-            // trampoline inside the game stores the return value into a slot
-            // we own and then parks in a loop.
-            auto callThroughTrampoline = [&](uint64_t fn, uint64_t arg0, uint64_t arg1, const char *what) -> uint64_t {
-                mach_vm_address_t code = 0, result = 0;
-                if (mach_vm_allocate(task, &code, 0x4000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
-                if (mach_vm_allocate(task, &result, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
-                unsigned char buffer[0x40] = {};
-                // Layout (each literal is 8 bytes, no overlaps):
-                //   0x1C arg0 | 0x24 fn | 0x2C arg1 | 0x34 result slot
-                const uint32_t instructions[7] = {
-                    0x580000E0u, // ldr x0,  [pc, #0x1C] -> 0x1C arg0
-                    0x58000141u, // ldr x1,  [pc, #0x28] -> 0x2C arg1
-                    0x580000F0u, // ldr x16, [pc, #0x1C] -> 0x24 fn
-                    0x58000151u, // ldr x17, [pc, #0x28] -> 0x34 slot
-                    0xD63F0200u, // blr x16
-                    0xF9000220u, // str x0, [x17]
-                    0x14000000u, // b .
-                };
-                memcpy(buffer, instructions, sizeof(instructions));
-                memcpy(buffer + 0x1C, &arg0, sizeof(arg0));
-                memcpy(buffer + 0x24, &fn, sizeof(fn));
-                memcpy(buffer + 0x2C, &arg1, sizeof(arg1));
-                const uint64_t slot = result;
-                memcpy(buffer + 0x34, &slot, sizeof(slot));
-                const kern_return_t writeKr = mach_vm_write(task, code, (vm_offset_t)buffer, sizeof(buffer));
-                const kern_return_t protectKr = writeKr == KERN_SUCCESS
-                    ? mach_vm_protect(task, code, 0x4000, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) : writeKr;
-                log([NSString stringWithFormat:@"trampoline pages: code=0x%llx result=0x%llx write=%d protect=%d",
-                     (unsigned long long)code, (unsigned long long)result, (int)writeKr, (int)protectKr]);
-                if (writeKr != KERN_SUCCESS || protectKr != KERN_SUCCESS) return 0;
-                bootstrapCall(code, 0);
-                usleep(500000);
-                uint64_t value = 0;
-                ReadMemory(task, result, &value, sizeof(value));
-                log([NSString stringWithFormat:@"trampoline %s -> 0x%llx", what, (unsigned long long)value]);
-                return value;
             };
 
             if (consumeAddress) {
                 // Reading the payload may need either the executable grant or
                 // the plain read grant; issue both and consume both.
                 const char *classes[] = {"com.apple.sandbox.executable", "com.apple.app-sandbox.read"};
+                typedef char *(*IssueByPid)(const char *, const char *, uint32_t, pid_t);
+                typedef char *(*IssueByToken)(const char *, const char *, uint32_t, audit_token_t *);
                 for (int i = 0; i < 2; ++i) {
-                    typedef char *(*IssueByPid)(const char *, const char *, uint32_t, pid_t);
-                    typedef char *(*IssueByToken)(const char *, const char *, uint32_t, audit_token_t *);
                     IssueByPid byPid = (IssueByPid)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process_by_pid");
                     IssueByToken byToken = (IssueByToken)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process");
                     char *one = nullptr;
+                    errno = 0;
                     if (byPid) one = byPid(classes[i], path.UTF8String, 0, pid);
                     else if (byToken) {
                         audit_token_t audit{};
@@ -479,18 +330,20 @@ static NSString *GameDataContainer(void) {
                         if (task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&audit, &auditCount) == KERN_SUCCESS)
                             one = byToken(classes[i], path.UTF8String, 0, &audit);
                     }
-                    if (!one || !strnlen(one, 4096) || strnlen(one, 4096) >= 4096) continue;
+                    if (!one) { log([NSString stringWithFormat:@"sandbox grant %s: issue failed errno=%d", classes[i], errno]); continue; }
+                    const size_t tokenLength = strnlen(one, 4096);
+                    if (!tokenLength || tokenLength >= 4096) { log([NSString stringWithFormat:@"sandbox grant %s: bad token len=%zu", classes[i], tokenLength]); continue; }
                     mach_vm_address_t remote = 0;
-                    if (mach_vm_allocate(task, &remote, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) continue;
-                    mach_vm_write(task, remote, (vm_offset_t)one, (mach_msg_type_number_t)strlen(one) + 1);
-                    log([NSString stringWithFormat:@"sandbox grant %s -> consume", classes[i]]);
+                    const kern_return_t allocateResult = mach_vm_allocate(task, &remote, 0x1000, VM_FLAGS_ANYWHERE);
+                    const kern_return_t writeResult = allocateResult == KERN_SUCCESS
+                        ? mach_vm_write(task, remote, (vm_offset_t)one, (mach_msg_type_number_t)tokenLength + 1) : allocateResult;
+                    log([NSString stringWithFormat:@"sandbox grant %s: token=0x%llx page=0x%llx allocate=%d write=%d",
+                         classes[i], (unsigned long long)one, (unsigned long long)remote,
+                         (int)allocateResult, (int)writeResult]);
+                    if (writeResult != KERN_SUCCESS) continue;
                     bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remote);
                 }
             }
-            // The hand-written trampoline called dlopen with an unsigned return
-            // address, which arm64e pointer authentication punishes by killing
-            // the process. Use the libsystem bootstrap path again: it calls the
-            // routine with properly signed code.
             const uint64_t handle = bootstrapCall((uint64_t)dlopenAddress, (uint64_t)remotePath);
             log([NSString stringWithFormat:@"dlopen handle=0x%llx", (unsigned long long)handle]);
             if (!handle) {
