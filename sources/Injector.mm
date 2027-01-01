@@ -5,6 +5,7 @@
 #import <mach/arm/thread_status.h>
 #import <dlfcn.h>
 #import <objc/message.h>
+#import <mach-o/dyld.h>
 #import <string.h>
 #import <unistd.h>
 #include <sys/wait.h>
@@ -133,6 +134,53 @@ task_t TaskForPid(pid_t pid, void (^log)(NSString *)) {
 } // namespace
 
 
+#include <mach-o/loader.h>
+
+// libjailbreak exposes a trust-cache registration API; dyld refuses our dylib
+// without it. Walk the library's own symbol table and log candidate names.
+static void LogJailbreakTrustSymbols(void (^log)(NSString *)) {
+    const char *candidates[] = {
+        "/usr/lib/libjailbreak.dylib",
+        "/basebin/libjailbreak.dylib",
+        "/var/jb/usr/lib/libjailbreak.dylib",
+        "/usr/lib/libroot.dylib",
+    };
+    for (const char *path : candidates) {
+        void *handle = dlopen(path, RTLD_NOW);
+        if (!handle) continue;
+        log([NSString stringWithFormat:@"opened %s", path]);
+        const struct mach_header_64 *header = nullptr;
+        for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
+            const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(i);
+            if (!h || h->magic != MH_MAGIC_64) continue;
+            const char *name = _dyld_get_image_name(i);
+            if (name && strstr(name, strrchr(path, '/') + 1)) { header = h; break; }
+        }
+        if (!header) { log(@"libjailbreak header unavailable"); continue; }
+        const struct load_command *cmd = (const struct load_command *)(header + 1);
+        for (uint32_t i = 0; i < header->ncmds; ++i) {
+            if (cmd->cmd == LC_SYMTAB) {
+                const struct symtab_command *symtab = (const struct symtab_command *)cmd;
+                const struct nlist_64 *symbols = (const struct nlist_64 *)((const char *)header + symtab->symoff);
+                const char *strings = (const char *)header + symtab->stroff;
+                int printed = 0;
+                for (uint32_t j = 0; j < symtab->nsyms && printed < 24; ++j) {
+                    const char *symbol = strings + symbols[j].n_un.n_strx;
+                    if (!symbol || !strnlen(symbol, 256)) continue;
+                    if (strcasestr(symbol, "trust") || strcasestr(symbol, "trustcache") ||
+                        strcasestr(symbol, "cbheap")) {
+                        log([NSString stringWithFormat:@"  sym %s", symbol]);
+                        ++printed;
+                    }
+                }
+            }
+            cmd = (const struct load_command *)((const char *)cmd + cmd->cmdsize);
+        }
+        return;
+    }
+    log(@"libjailbreak not found");
+}
+
 static NSString *GameDataContainer(void) {
     Class proxyClass = NSClassFromString(@"LSApplicationProxy");
     if (![proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) return nil;
@@ -180,6 +228,7 @@ static NSString *GameDataContainer(void) {
             task_t task = TaskForPid(pid, log);
             if (!MACH_PORT_VALID(task)) { log(@"no task port; giving up"); break; }
 
+            LogJailbreakTrustSymbols(log);
             if (HasImage(task, [dylibName stringByAppendingString:@".dylib"].UTF8String)) {
                 log(@"module already loaded in the game");
                 ok = YES;
