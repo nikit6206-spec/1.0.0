@@ -163,6 +163,10 @@ static BOOL TrustPayloadWithJailbreak(NSString *payloadPath, void (^log)(NSStrin
         if (!trust) { log(@"jbclient_trust_file_by_path missing"); continue; }
         const int result = trust(payloadPath.UTF8String);
         log([NSString stringWithFormat:@"trust payload -> %d", result]);
+        dlerror();
+        void *selfHandle = dlopen(payloadPath.UTF8String, RTLD_NOW);
+        const char *selfError = dlerror();
+        log([NSString stringWithFormat:@"self dlopen -> %s error=%s", selfHandle ? "ok" : "null", selfError ? selfError : "(none)"]);
         return result == 0;
     }
     log(@"no libjailbreak found");
