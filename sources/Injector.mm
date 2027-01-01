@@ -298,14 +298,19 @@ static NSString *GameDataContainer(void) {
                 log(@"sandbox_extension_consume symbol unavailable");
             }
             mach_vm_address_t remoteToken = 0;
-            if (token && mach_vm_allocate(task, &remoteToken, 0x1000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS)
-                mach_vm_write(task, remoteToken, (vm_offset_t)token, (mach_msg_type_number_t)strlen(token) + 1);
+            if (token) {
+                const kern_return_t allocateResult = mach_vm_allocate(task, &remoteToken, 0x1000, VM_FLAGS_ANYWHERE);
+                const kern_return_t writeResult = allocateResult == KERN_SUCCESS
+                    ? mach_vm_write(task, remoteToken, (vm_offset_t)token, (mach_msg_type_number_t)strlen(token) + 1)
+                    : allocateResult;
+                log([NSString stringWithFormat:@"token page: token=0x%llx len=%zu allocate=%d write=%d",
+                     (unsigned long long)remoteToken, strlen(token), (int)allocateResult, (int)writeResult]);
+            }
 
             mach_vm_address_t stack = 0;
-            if (mach_vm_allocate(task, &stack, 0x8000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
-                log(@"vm_allocate stack failed");
-                break;
-            }
+            const kern_return_t stackResult = mach_vm_allocate(task, &stack, 0x8000, VM_FLAGS_ANYWHERE);
+            log([NSString stringWithFormat:@"stack page: 0x%llx kr=%d", (unsigned long long)stack, (int)stackResult]);
+            if (stackResult != KERN_SUCCESS) break;
 
             // Every remote call needs a fresh mach thread: the bootstrap turns
             // the thread into a pthread that exits as soon as its start routine
@@ -327,15 +332,17 @@ static NSString *GameDataContainer(void) {
                 const kern_return_t cr = thread_create_running(task, ARM_THREAD_STATE64,
                                                                (thread_state_t)&state,
                                                                ARM_THREAD_STATE64_COUNT, &thread);
-                if (cr != KERN_SUCCESS) return 0;
+                if (cr != KERN_SUCCESS) { log([NSString stringWithFormat:@"thread_create_running kr=%d", (int)cr]); return 0; }
                 usleep(300000);
                 arm_thread_state64_t observed;
                 memset(&observed, 0, sizeof(observed));
                 mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
                 thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
-                log([NSString stringWithFormat:@"remote call fn=0x%llx pc=0x%llx x0=0x%llx",
-                     (unsigned long long)fn, (unsigned long long)observed.__pc,
-                     (unsigned long long)observed.__x[0]]);
+                log([NSString stringWithFormat:@"remote call fn=0x%llx slot=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx x0=0x%llx gameAlive=%d",
+                     (unsigned long long)fn, (unsigned long long)slot,
+                     (unsigned long long)observed.__pc, (unsigned long long)observed.__lr,
+                     (unsigned long long)observed.__sp, (unsigned long long)observed.__x[0],
+                     kill(pid, 0) == 0]);
                 mach_port_deallocate(mach_task_self(), thread);
                 return observed.__x[0];
             };
@@ -366,8 +373,12 @@ static NSString *GameDataContainer(void) {
                 memcpy(buffer + 0x2C, &arg1, sizeof(arg1));
                 const uint64_t slot = result;
                 memcpy(buffer + 0x34, &slot, sizeof(slot));
-                if (mach_vm_write(task, code, (vm_offset_t)buffer, sizeof(buffer)) != KERN_SUCCESS) return 0;
-                if (mach_vm_protect(task, code, 0x4000, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS) return 0;
+                const kern_return_t writeKr = mach_vm_write(task, code, (vm_offset_t)buffer, sizeof(buffer));
+                const kern_return_t protectKr = writeKr == KERN_SUCCESS
+                    ? mach_vm_protect(task, code, 0x4000, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) : writeKr;
+                log([NSString stringWithFormat:@"trampoline pages: code=0x%llx result=0x%llx write=%d protect=%d",
+                     (unsigned long long)code, (unsigned long long)result, (int)writeKr, (int)protectKr]);
+                if (writeKr != KERN_SUCCESS || protectKr != KERN_SUCCESS) return 0;
                 bootstrapCall(code, 0);
                 usleep(500000);
                 uint64_t value = 0;
