@@ -147,6 +147,12 @@ static UIWindow *g_overlayWindow = nil;
 
 __attribute__((constructor)) static void PulsarInternalStart(void) {
     @autoreleasepool {
+        // Marker so the injector can confirm the library really is running.
+        NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/com.pulsar.materials"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        [[NSString stringWithFormat:@"pid=%d", (int)getpid()]
+            writeToFile:[dir stringByAppendingPathComponent:@"internal-ready.txt"]
+             atomically:YES encoding:NSUTF8StringEncoding error:nil];
         dispatch_async(dispatch_get_main_queue(), ^{
             UIWindow *window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
             window.windowLevel = UIWindowLevelAlert + 1;

@@ -288,8 +288,30 @@ static NSString *GameDataContainer(void) {
                 return observed.__x[0];
             };
 
-            if (token && remoteToken && consumeAddress) {
-                bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remoteToken);
+            if (consumeAddress) {
+                // Reading the payload may need either the executable grant or
+                // the plain read grant; issue both and consume both.
+                const char *classes[] = {"com.apple.sandbox.executable", "com.apple.app-sandbox.read"};
+                for (int i = 0; i < 2; ++i) {
+                    typedef char *(*IssueByPid)(const char *, const char *, uint32_t, pid_t);
+                    typedef char *(*IssueByToken)(const char *, const char *, uint32_t, audit_token_t *);
+                    IssueByPid byPid = (IssueByPid)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process_by_pid");
+                    IssueByToken byToken = (IssueByToken)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process");
+                    char *one = nullptr;
+                    if (byPid) one = byPid(classes[i], path.UTF8String, 0, pid);
+                    else if (byToken) {
+                        audit_token_t audit{};
+                        mach_msg_type_number_t auditCount = TASK_AUDIT_TOKEN_COUNT;
+                        if (task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&audit, &auditCount) == KERN_SUCCESS)
+                            one = byToken(classes[i], path.UTF8String, 0, &audit);
+                    }
+                    if (!one || !strnlen(one, 4096) || strnlen(one, 4096) >= 4096) continue;
+                    mach_vm_address_t remote = 0;
+                    if (mach_vm_allocate(task, &remote, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) continue;
+                    mach_vm_write(task, remote, (vm_offset_t)one, (mach_msg_type_number_t)strlen(one) + 1);
+                    log([NSString stringWithFormat:@"sandbox grant %s -> consume", classes[i]]);
+                    bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remote);
+                }
             }
             const uint64_t handle = bootstrapCall((uint64_t)dlopenAddress, (uint64_t)remotePath);
             log([NSString stringWithFormat:@"dlopen handle=0x%llx", (unsigned long long)handle]);
@@ -309,10 +331,12 @@ static NSString *GameDataContainer(void) {
                 }
             }
 
+            NSString *marker = [directory stringByAppendingPathComponent:@"internal-ready.txt"];
             BOOL loaded = NO;
             for (int attempt = 0; attempt < 40 && !loaded; ++attempt) {
                 usleep(100000);
-                loaded = HasImage(task, [dylibName stringByAppendingString:@".dylib"].UTF8String);
+                loaded = [[NSFileManager defaultManager] fileExistsAtPath:marker] ||
+                         HasImage(task, [dylibName stringByAppendingString:@".dylib"].UTF8String);
             }
             log(loaded ? @"module loaded in the game" : @"module not seen in the game image list");
             mach_port_deallocate(mach_task_self(), task);
