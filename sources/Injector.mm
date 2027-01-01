@@ -136,60 +136,37 @@ task_t TaskForPid(pid_t pid, void (^log)(NSString *)) {
 
 
 #include <mach-o/loader.h>
-#include <mach-o/nlist.h>
-#include <strings.h>
 
-// libjailbreak exposes a trust-cache registration API; dyld refuses our dylib
-// without it. Walk the library's own symbol table and log candidate names.
-static void LogJailbreakTrustSymbols(void (^log)(NSString *)) {
-    // RootHide keeps the jailbreak libraries inside a .jbroot- directory, so
-    // the bare system paths are not enough.
+// RootHide keeps libjailbreak inside a .jbroot- directory. Its trust cache API
+// is what lets dyld accept our payload at all (that is Axiom's
+// RegisterPayloadTrust step).
+static NSArray<NSString *> *JailbreakLibraries(void) {
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
-    for (NSString *dir in @[@"/var/containers/Bundle/Application", @"/var/jb"]) {
-        NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
-        for (NSString *entry in entries) {
-            if (![entry hasPrefix:@".jbroot-"]) continue;
-            [paths addObject:[NSString stringWithFormat:@"%@/%@/usr/lib/libjailbreak.dylib", dir, entry]];
-            [paths addObject:[NSString stringWithFormat:@"%@/%@/basebin/libjailbreak.dylib", dir, entry]];
-            [paths addObject:[NSString stringWithFormat:@"%@/%@/usr/lib/libroot.dylib", dir, entry]];
-        }
+    NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil];
+    for (NSString *entry in entries) {
+        if (![entry hasPrefix:@".jbroot-"]) continue;
+        NSString *root = [@"/var/containers/Bundle/Application" stringByAppendingPathComponent:entry];
+        [paths addObject:[root stringByAppendingPathComponent:@"basebin/libjailbreak.dylib"]];
+        [paths addObject:[root stringByAppendingPathComponent:@"usr/lib/libjailbreak.dylib"]];
     }
-    [paths addObjectsFromArray:@[@"/usr/lib/libjailbreak.dylib", @"/basebin/libjailbreak.dylib"]];
-    for (NSString *candidate in paths) {
-        const char *path = candidate.UTF8String;
-        void *handle = dlopen(path, RTLD_NOW);
+    return paths;
+}
+
+static BOOL TrustPayloadWithJailbreak(NSString *payloadPath, void (^log)(NSString *)) {
+    for (NSString *library in JailbreakLibraries()) {
+        void *handle = dlopen(library.UTF8String, RTLD_NOW);
+        log([NSString stringWithFormat:@"libjailbreak dlopen %@ -> %s", library, handle ? "ok" : dlerror()]);
         if (!handle) continue;
-        log([NSString stringWithFormat:@"opened %s", path]);
-        const struct mach_header_64 *header = nullptr;
-        for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
-            const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(i);
-            if (!h || h->magic != MH_MAGIC_64) continue;
-            const char *name = _dyld_get_image_name(i);
-            if (name && strstr(name, strrchr(path, '/') + 1)) { header = h; break; }
-        }
-        if (!header) { log(@"libjailbreak header unavailable"); continue; }
-        const struct load_command *cmd = (const struct load_command *)(header + 1);
-        for (uint32_t i = 0; i < header->ncmds; ++i) {
-            if (cmd->cmd == LC_SYMTAB) {
-                const struct symtab_command *symtab = (const struct symtab_command *)cmd;
-                const struct nlist_64 *symbols = (const struct nlist_64 *)((const char *)header + symtab->symoff);
-                const char *strings = (const char *)header + symtab->stroff;
-                int printed = 0;
-                for (uint32_t j = 0; j < symtab->nsyms && printed < 24; ++j) {
-                    const char *symbol = strings + symbols[j].n_un.n_strx;
-                    if (!symbol || !strnlen(symbol, 256)) continue;
-                    if (strcasestr(symbol, "trust") || strcasestr(symbol, "trustcache") ||
-                        strcasestr(symbol, "cbheap")) {
-                        log([NSString stringWithFormat:@"  sym %s", symbol]);
-                        ++printed;
-                    }
-                }
-            }
-            cmd = (const struct load_command *)((const char *)cmd + cmd->cmdsize);
-        }
-        return;
+        typedef int (*TrustPath)(const char *);
+        TrustPath trust = (TrustPath)dlsym(handle, "jbclient_trust_file_by_path");
+        if (!trust) trust = (TrustPath)dlsym(handle, "jbclient_trust_file");
+        if (!trust) { log(@"jbclient_trust_file_by_path missing"); continue; }
+        const int result = trust(payloadPath.UTF8String);
+        log([NSString stringWithFormat:@"trust payload -> %d", result]);
+        return result == 0;
     }
-    log(@"libjailbreak not found");
+    log(@"no libjailbreak found");
+    return NO;
 }
 
 static NSString *GameDataContainer(void) {
@@ -239,7 +216,7 @@ static NSString *GameDataContainer(void) {
             task_t task = TaskForPid(pid, log);
             if (!MACH_PORT_VALID(task)) { log(@"no task port; giving up"); break; }
 
-            LogJailbreakTrustSymbols(log);
+            TrustPayloadWithJailbreak(path, log);
             if (HasImage(task, [dylibName stringByAppendingString:@".dylib"].UTF8String)) {
                 log(@"module already loaded in the game");
                 ok = YES;
