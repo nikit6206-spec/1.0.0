@@ -142,13 +142,21 @@ task_t TaskForPid(pid_t pid, void (^log)(NSString *)) {
 // libjailbreak exposes a trust-cache registration API; dyld refuses our dylib
 // without it. Walk the library's own symbol table and log candidate names.
 static void LogJailbreakTrustSymbols(void (^log)(NSString *)) {
-    const char *candidates[] = {
-        "/usr/lib/libjailbreak.dylib",
-        "/basebin/libjailbreak.dylib",
-        "/var/jb/usr/lib/libjailbreak.dylib",
-        "/usr/lib/libroot.dylib",
-    };
-    for (const char *path : candidates) {
+    // RootHide keeps the jailbreak libraries inside a .jbroot- directory, so
+    // the bare system paths are not enough.
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    for (NSString *dir in @[@"/var/containers/Bundle/Application", @"/var/jb"]) {
+        NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
+        for (NSString *entry in entries) {
+            if (![entry hasPrefix:@".jbroot-"]) continue;
+            [paths addObject:[NSString stringWithFormat:@"%@/%@/usr/lib/libjailbreak.dylib", dir, entry]];
+            [paths addObject:[NSString stringWithFormat:@"%@/%@/basebin/libjailbreak.dylib", dir, entry]];
+            [paths addObject:[NSString stringWithFormat:@"%@/%@/usr/lib/libroot.dylib", dir, entry]];
+        }
+    }
+    [paths addObjectsFromArray:@[@"/usr/lib/libjailbreak.dylib", @"/basebin/libjailbreak.dylib"]];
+    for (NSString *candidate in paths) {
+        const char *path = candidate.UTF8String;
         void *handle = dlopen(path, RTLD_NOW);
         if (!handle) continue;
         log([NSString stringWithFormat:@"opened %s", path]);
