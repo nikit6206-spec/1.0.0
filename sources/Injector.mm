@@ -245,25 +245,34 @@ static NSString *GameDataContainer(void) {
                     NSString *jbrootPayload = nil;
                     if (jbroot.length) {
                         NSString *jbrootDirectory = [jbroot stringByAppendingPathComponent:@"usr/lib/pulsar-internal"];
-                        NSError *jbrootError = nil;
-                        [[NSFileManager defaultManager] createDirectoryAtPath:jbrootDirectory withIntermediateDirectories:YES attributes:nil error:&jbrootError];
-                        jbrootPayload = [jbrootDirectory stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
-                        if ([[NSFileManager defaultManager] fileExistsAtPath:jbrootPayload]) {
-                            path = jbrootPayload;
-                            log([NSString stringWithFormat:@"jbroot payload: %@", path]);
-                            jbrootError = nil;
-                            goto jbroot_done;
+                        NSData *payloadData = [NSData dataWithContentsOfFile:source];
+                        const char *dirPath = jbrootDirectory.UTF8String;
+                        errno = 0;
+                        int mkdirResult = mkdir(dirPath, 0755);
+                        log([NSString stringWithFormat:@"jbroot mkdir %@ -> %d errno=%d (%s)", jbrootDirectory, mkdirResult, errno, strerror(errno)]);
+                        errno = 0;
+                        struct stat dirInfo;
+                        int statResult = stat(dirPath, &dirInfo);
+                        log([NSString stringWithFormat:@"jbroot stat -> %d uid=%u mode=%o errno=%d", statResult, (unsigned)dirInfo.st_uid, (unsigned)(dirInfo.st_mode & 07777), errno]);
+                        if (statResult == 0) {
+                            jbrootPayload = [jbrootDirectory stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
+                            errno = 0;
+                            int fd = open(jbrootPayload.UTF8String, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+                            log([NSString stringWithFormat:@"jbroot open -> %d errno=%d (%s)", fd, errno, strerror(errno)]);
+                            if (fd >= 0) {
+                                ssize_t written = write(fd, payloadData.bytes, payloadData.length);
+                                close(fd);
+                                log([NSString stringWithFormat:@"jbroot write -> %zd of %lu", written, (unsigned long)payloadData.length]);
+                                if (written == (ssize_t)payloadData.length) {
+                                    path = jbrootPayload;
+                                    log([NSString stringWithFormat:@"jbroot payload: %@", path]);
+                                } else {
+                                    jbrootPayload = nil;
+                                }
+                            } else {
+                                jbrootPayload = nil;
+                            }
                         }
-                        [[NSFileManager defaultManager] removeItemAtPath:jbrootPayload error:nil];
-                        if ([[NSFileManager defaultManager] copyItemAtPath:source toPath:jbrootPayload error:&jbrootError]) {
-                            chmod(jbrootPayload.UTF8String, 0644);
-                            path = jbrootPayload;
-                            log([NSString stringWithFormat:@"jbroot payload: %@", path]);
-                        } else {
-                            log([NSString stringWithFormat:@"jbroot copy failed: %@", jbrootError.localizedDescription]);
-                            jbrootPayload = nil;
-                        }
-                    jbroot_done: ;
                     }
                     if (!jbrootPayload.length) {
                     NSString *tmpPayload = [@"/var/tmp" stringByAppendingPathComponent:
