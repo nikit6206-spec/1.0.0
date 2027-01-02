@@ -313,9 +313,12 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
 
     // Bind opcodes: imports resolve through this process's already mapped
     // shared cache (identical addresses in the game).
-    if (dyldInfo && dyldInfo->bind_size) {
-        const uint8_t *p = bytes + dyldInfo->bind_off;
-        const uint8_t *end = p + dyldInfo->bind_size;
+    for (int pass = 0; dyldInfo && pass < 2; ++pass) {
+        const uint32_t bindOffset = pass == 0 ? dyldInfo->bind_off : dyldInfo->lazy_bind_off;
+        const uint32_t bindLength = pass == 0 ? dyldInfo->bind_size : dyldInfo->lazy_bind_size;
+        if (!bindLength) continue;
+        const uint8_t *p = bytes + bindOffset;
+        const uint8_t *end = p + bindLength;
         char symbol[256] = {};
         int segIndex = 0;
         uint64_t segOffset = 0;
@@ -325,7 +328,13 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
             uint8_t byte = *p++;
             uint8_t opcode = byte & 0xF0;
             uint8_t immediate = byte & 0x0F;
-            if (opcode == 0x00) break;
+            if (opcode == 0x00) {
+                // In the lazy stream DONE separates entries.
+                if (pass == 0) break;
+                addend = 0;
+                symbol[0] = 0;
+                continue;
+            }
             switch (opcode) {
                 case 0x10: case 0x20: case 0x30: break;
                 case 0x40: {
@@ -370,7 +379,7 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
                 default: p = end; break;
             }
         }
-        log([NSString stringWithFormat:@"manual: bound=%d missing=%d", bound, missing]);
+        log([NSString stringWithFormat:@"manual: bound%s=%d missing=%d", pass == 0 ? "" : " (lazy)", bound, missing]);
     }
 
     // Segment protections.
