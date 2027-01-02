@@ -470,7 +470,6 @@ static BOOL PulsarCopyAsRoot(NSString *source, NSString *destination, void (^log
     // Replace this process with the root helper: a child spawned with the
     // persona keeps its own sandbox, an exec in place inherits ours (which the
     // no-sandbox entitlement leaves open).
-    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETEXEC);
     pid_t child = 0;
     const int spawnResult = posix_spawn(&child, executable.UTF8String, NULL, &attributes, arguments, environ);
     posix_spawnattr_destroy(&attributes);
@@ -605,6 +604,9 @@ static NSString *GameDataContainer(void) {
                             [jbroot stringByAppendingPathComponent:@"tmp"],
                         ];
                         log([NSString stringWithFormat:@"uid=%d euid=%d groups=%d", getuid(), geteuid(), getgroups(0, NULL)]);
+                        errno = 0;
+                        const int setuidResult = setuid(0);
+                        log([NSString stringWithFormat:@"setuid(0) -> %d errno=%d now uid=%d euid=%d", setuidResult, errno, getuid(), geteuid()]);
                         for (NSString *probeDirectory in @[[jbroot stringByAppendingPathComponent:@"usr/lib"], [jbroot stringByAppendingPathComponent:@"usr"], [jbroot stringByAppendingPathComponent:@"tmp"]]) {
                             struct stat probeInfo;
                             errno = 0;
