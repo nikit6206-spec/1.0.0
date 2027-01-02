@@ -258,13 +258,20 @@ static PulsarOverlayView *g_overlayView = nil;
 static void PulsarHideOwnImage(void *base) {
     if (!base) return;
     struct dyld_all_image_infos *all = (struct dyld_all_image_infos *)dlsym(RTLD_DEFAULT, "dyld_all_image_infos");
-    if (!all) return;
+    if (!all) {
+        void *(*getInfos)(void) = (void *(*)(void))dlsym(RTLD_DEFAULT, "_dyld_get_all_image_infos");
+        if (getInfos) all = (struct dyld_all_image_infos *)getInfos();
+    }
+    if (!all) { PulsarWriteDiag(@"hide: infos unavailable"); return; }
     struct dyld_image_info *infos = (struct dyld_image_info *)all->infoArray;
+    uint32_t before = all->infoArrayCount;
+    uint32_t removed = 0;
     for (uint32_t i = 0; i < all->infoArrayCount; ++i) {
         if ((void *)infos[i].imageLoadAddress == base) {
             for (uint32_t k = i + 1; k < all->infoArrayCount; ++k)
                 memcpy(&infos[k - 1], &infos[k], sizeof(struct dyld_image_info));
             all->infoArrayCount -= 1;
+            removed = 1;
             break;
         }
     }
@@ -279,6 +286,7 @@ static void PulsarHideOwnImage(void *base) {
             }
         }
     }
+    PulsarWriteDiag([NSString stringWithFormat:@"hide removed=%u images=%u->%u", removed, before, all->infoArrayCount]);
 }
 
 static UIWindow *g_overlayWindow = nil;
