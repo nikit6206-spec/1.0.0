@@ -80,8 +80,27 @@ static void PulsarWriteDiag(NSString *text) {
 }
 @end
 
+static PulsarOverlayView *g_overlayView = nil;
+
+@interface PulsarDrawController : UIViewController
+@end
+
+@implementation PulsarDrawController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+    self.view.userInteractionEnabled = NO;
+    PulsarOverlayView *overlay = [[PulsarOverlayView alloc] initWithFrame:self.view.bounds];
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    overlay.backgroundColor = [UIColor clearColor];
+    overlay.opaque = NO;
+    overlay.userInteractionEnabled = NO;
+    [self.view addSubview:overlay];
+    g_overlayView = overlay;
+}
+@end
+
 @interface PulsarInternalController : UIViewController
-@property (nonatomic, strong) PulsarOverlayView *overlay;
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UISwitch *espSwitch;
 @property (nonatomic, strong) UIButton *handle;
@@ -99,13 +118,6 @@ static void PulsarWriteDiag(NSString *text) {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor clearColor];
     self.view.userInteractionEnabled = YES;
-
-    self.overlay = [[PulsarOverlayView alloc] initWithFrame:self.view.bounds];
-    self.overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.overlay.backgroundColor = [UIColor clearColor];
-    self.overlay.opaque = NO;
-    self.overlay.userInteractionEnabled = YES;
-    [self.view addSubview:self.overlay];
 
     self.handle = [UIButton buttonWithType:UIButtonTypeCustom];
     self.handle.frame = CGRectMake(24, 90, 46, 46);
@@ -157,8 +169,8 @@ static void PulsarWriteDiag(NSString *text) {
     const Frame frame = g_game->read((uint64_t)(CACurrentMediaTime() * 1000.0), options);
     std::vector<PulsarBox> boxes;
     if (frame.stage == Stage::Ok) {
-        const CGFloat width = self.overlay.bounds.size.width;
-        const CGFloat height = self.overlay.bounds.size.height;
+        const CGFloat width = UIScreen.mainScreen.bounds.size.width;
+        const CGFloat height = UIScreen.mainScreen.bounds.size.height;
         for (const Player &p : frame.players) {
             Vec3 head = p.root;
             head.y += 1.75f;
@@ -176,7 +188,7 @@ static void PulsarWriteDiag(NSString *text) {
         std::lock_guard<std::mutex> lock(g_boxesMutex);
         g_boxes = boxes;
     }
-    [self.overlay setNeedsDisplay];
+    [g_overlayView setNeedsDisplay];
     static double lastDiag = 0;
     const double now = CACurrentMediaTime();
     if (now - lastDiag > 0.5) {
@@ -234,12 +246,13 @@ static void PulsarWriteDiag(NSString *text) {
         g_boxes.clear();
     }
     PulsarWriteDiag([NSString stringWithFormat:@"toggle on=%d game=%d %@", g_espEnabled, g_game != nullptr, init]);
-    [self.overlay setNeedsDisplay];
+    [g_overlayView setNeedsDisplay];
 }
 
 @end
 
 static UIWindow *g_overlayWindow = nil;
+static UIWindow *g_menuWindow = nil;
 
 __attribute__((constructor)) static void PulsarInternalStart(void) {
     @autoreleasepool {
@@ -256,16 +269,27 @@ __attribute__((constructor)) static void PulsarInternalStart(void) {
                 if (candidate.activationState == UISceneActivationStateForegroundActive) { scene = (UIWindowScene *)candidate; break; }
                 if (!scene) scene = (UIWindowScene *)candidate;
             }
-            UIWindow *window = scene ? [[PulsarWindow alloc] initWithWindowScene:scene]
-                                     : [[PulsarWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-            window.frame = UIScreen.mainScreen.bounds;
-            window.windowLevel = UIWindowLevelAlert + 1;
-            window.backgroundColor = [UIColor clearColor];
-            window.opaque = NO;
-            window.rootViewController = [[PulsarInternalController alloc] init];
-            window.hidden = NO;
-            g_overlayWindow = window;
-            NSLog(@"[PulsarInternal] overlay window up in pid %d scene=%d", (int)getpid(), scene != nil);
+            UIWindow *drawWindow = scene ? [[PulsarWindow alloc] initWithWindowScene:scene]
+                                         : [[PulsarWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+            drawWindow.frame = UIScreen.mainScreen.bounds;
+            drawWindow.windowLevel = UIWindowLevelAlert;
+            drawWindow.backgroundColor = [UIColor clearColor];
+            drawWindow.opaque = NO;
+            drawWindow.userInteractionEnabled = NO;
+            drawWindow.rootViewController = [[PulsarDrawController alloc] init];
+            drawWindow.hidden = NO;
+            g_overlayWindow = drawWindow;
+
+            UIWindow *menuWindow = scene ? [[PulsarWindow alloc] initWithWindowScene:scene]
+                                         : [[PulsarWindow alloc] initWithFrame:CGRectMake(0, 40, 320, 300)];
+            menuWindow.frame = CGRectMake(0, 40, 320, 300);
+            menuWindow.windowLevel = UIWindowLevelAlert + 1;
+            menuWindow.backgroundColor = [UIColor clearColor];
+            menuWindow.opaque = NO;
+            menuWindow.rootViewController = [[PulsarInternalController alloc] init];
+            menuWindow.hidden = NO;
+            g_menuWindow = menuWindow;
+            NSLog(@"[PulsarInternal] overlay windows up in pid %d scene=%d", (int)getpid(), scene != nil);
             PulsarWriteDiag([NSString stringWithFormat:@"window up scene=%d", scene != nil]);
         });
     }

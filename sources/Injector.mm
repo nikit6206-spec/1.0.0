@@ -140,8 +140,7 @@ task_t TaskForPid(pid_t pid, void (^log)(NSString *)) {
 #include <mach-o/loader.h>
 
 // RootHide keeps libjailbreak inside a .jbroot- directory. Its trust cache API
-// is what lets dyld accept our payload at all (that is Axiom's
-// RegisterPayloadTrust step).
+// is what lets dyld accept our payload at all.
 static NSArray<NSString *> *JailbreakLibraries(void) {
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil];
@@ -617,8 +616,8 @@ static NSString *GameDataContainer(void) {
                     log([NSString stringWithFormat:@"bundle payload: %@", path]);
                 } else {
                     log([NSString stringWithFormat:@"bundle copy failed: %@", bundleError.localizedDescription]);
-                    // RootHide lets the game mmap code from its jbroot usr/lib
-                    // (that is where Axiom keeps its payload).
+                    // RootHide lets the game mmap code from its jbroot usr/lib,
+                    // so the payload is staged there.
                     NSString *jbroot = nil;
                     for (NSString *entry in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil]) {
                         if ([entry hasPrefix:@".jbroot-"]) {
@@ -711,7 +710,7 @@ static NSString *GameDataContainer(void) {
                  (unsigned long long)(uint64_t)bootstrap,
                  (unsigned long long)slidLoop]);
 
-            // Axiom's pattern: one parked thread (sitting in the `b .` gadget)
+            // One parked thread (sitting in the `b .` gadget)
             // whose thread state we rewrite for every call: x0.. carry the
             // arguments, pc = the function, lr = the loop gadget so the
             // function returns right back into the park. The kernel signs the
@@ -721,7 +720,7 @@ static NSString *GameDataContainer(void) {
                 log(@"call stack allocation failed");
                 break;
             }
-            // Axiom creates the parked thread with pthread_create_from_mach_thread
+            // The parked thread is created with pthread_create_from_mach_thread
             // so dlopen sees a real pthread (TLS and all): the raw mach thread
             // calls it with the loop gadget as the start routine and the new
             // pthread just spins there. We then find its thread port among the
@@ -822,8 +821,7 @@ static NSString *GameDataContainer(void) {
 
             // The game's sandbox blocks mmap() of files outside its own
             // sandbox rules, so hand it a sandbox extension for the payload
-            // and consume it on the parked thread (Axiom's payload_sandbox
-            // stage).
+            // and consume it on the parked thread.
             void *consumeAddress = dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
             typedef char *(*IssueByPid)(const char *, const char *, uint32_t, pid_t);
             IssueByPid issueByPid = (IssueByPid)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process_by_pid");
@@ -859,7 +857,7 @@ static NSString *GameDataContainer(void) {
                     }
                 }
                 if (jbrootProbe.length) {
-                    const char *probeDirs[] = {"usr/lib/axiom-internal", "usr/lib", "tmp", "var/tmp"};
+                    const char *probeDirs[] = {"usr/lib/pulsar-internal", "usr/lib", "tmp", "var/tmp"};
                     for (int i = 0; i < 4; ++i) {
                         NSString *probePath = [NSString stringWithFormat:@"%@/%@/.pulsar-write-test-%d", jbrootProbe, @(probeDirs[i]), getpid()];
                         const char *cPath = probePath.UTF8String;
