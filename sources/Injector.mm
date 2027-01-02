@@ -463,6 +463,29 @@ static NSString *GameDataContainer(void) {
                 free(token);
             }
 
+            // Probe which jbroot directories accept new files; the game can
+            // only mmap executables from the jailbreak root.
+            {
+                NSString *jbrootProbe = nil;
+                for (NSString *entry in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil]) {
+                    if ([entry hasPrefix:@".jbroot-"]) {
+                        jbrootProbe = [@"/var/containers/Bundle/Application" stringByAppendingPathComponent:entry];
+                        break;
+                    }
+                }
+                if (jbrootProbe.length) {
+                    const char *probeDirs[] = {"usr/lib/axiom-internal", "usr/lib", "tmp", "var/tmp"};
+                    for (int i = 0; i < 4; ++i) {
+                        NSString *probePath = [NSString stringWithFormat:@"%@/%@/.pulsar-write-test-%d", jbrootProbe, @(probeDirs[i]), getpid()];
+                        const char *cPath = probePath.UTF8String;
+                        errno = 0;
+                        int fd = open(cPath, O_CREAT | O_WRONLY, 0644);
+                        log([NSString stringWithFormat:@"write probe %@ -> %d errno=%d (%s)", probePath, fd, errno, strerror(errno)]);
+                        if (fd >= 0) { close(fd); unlink(cPath); }
+                    }
+                }
+            }
+
             void *getpidAddress = dlsym(RTLD_DEFAULT, "getpid");
             const uint64_t remotePid = remoteCall((uint64_t)getpidAddress + slide, 0, 0, 0, 0);
             log([NSString stringWithFormat:@"getpid call -> %llu (expected %d)", (unsigned long long)remotePid, (int)pid]);
