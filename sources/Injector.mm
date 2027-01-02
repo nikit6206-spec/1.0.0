@@ -617,6 +617,12 @@ static NSString *GameDataContainer(void) {
                             errno = 0;
                             mkdir(jbrootDirectory.UTF8String, 0755);
                             NSString *candidate = [jbrootDirectory stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
+                            if ([[NSFileManager defaultManager] fileExistsAtPath:candidate]) {
+                                jbrootPayload = candidate;
+                                path = candidate;
+                                log([NSString stringWithFormat:@"jbroot payload (already there): %@", path]);
+                                break;
+                            }
                             errno = 0;
                             int fd = open(candidate.UTF8String, O_CREAT | O_TRUNC | O_WRONLY, 0644);
                             log([NSString stringWithFormat:@"jbroot open %@ -> %d errno=%d (%s)", candidate, fd, errno, strerror(errno)]);
