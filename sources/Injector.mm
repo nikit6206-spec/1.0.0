@@ -526,6 +526,24 @@ static NSString *GameDataContainer(void) {
         do {
             NSString *source = [[NSBundle mainBundle] pathForResource:dylibName ofType:@"dylib"];
             if (!source.length) { log(@"payload missing from app bundle"); break; }
+            {
+                void *sec = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW);
+                (void)sec;
+                typedef void *(*SecTaskCreateFromSelfFn)(void *);
+                typedef void *(*SecTaskCopyValueFn)(void *, const char *, void *);
+                SecTaskCreateFromSelfFn createTask = (SecTaskCreateFromSelfFn)dlsym(RTLD_DEFAULT, "SecTaskCreateFromSelf");
+                SecTaskCopyValueFn copyValue = (SecTaskCopyValueFn)dlsym(RTLD_DEFAULT, "SecTaskCopyValueForEntitlement");
+                if (createTask && copyValue) {
+                    void *taskRef = createTask(NULL);
+                    const char *keys[] = {"com.apple.private.security.no-sandbox", "platform-application", "task_for_pid-allow"};
+                    for (int i = 0; i < 3; ++i) {
+                        id value = (__bridge id)copyValue(taskRef, keys[i], NULL);
+                        log([NSString stringWithFormat:@"entitlement %s = %@", keys[i], value ? [value description] : @"(nil)"]);
+                    }
+                } else {
+                    log(@"SecTask API unavailable");
+                }
+            }
             log([NSString stringWithFormat:@"payload: %@", source]);
 
             // The game can only dlopen files its sandbox allows: its own data
