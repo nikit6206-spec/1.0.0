@@ -25,6 +25,23 @@ static DeviceUnity *g_unity = nullptr;
 static Game *g_game = nullptr;
 static uintptr_t g_unityBase = 0;
 
+static void PulsarWriteDiag(NSString *text) {
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/com.pulsar.materials"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    [text writeToFile:[dir stringByAppendingPathComponent:@"pulsar-diag.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+@interface PulsarRootView : UIView
+@end
+
+@implementation PulsarRootView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    // Keep the rest of the screen on the game: only real menu subviews take touches.
+    UIView *hit = [super hitTest:point withEvent:event];
+    return hit == self ? nil : hit;
+}
+@end
+
 @interface PulsarOverlayView : UIView
 @end
 
@@ -62,6 +79,10 @@ static uintptr_t g_unityBase = 0;
 @end
 
 @implementation PulsarInternalController
+
+- (void)loadView {
+    self.view = [[PulsarRootView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -145,6 +166,16 @@ static uintptr_t g_unityBase = 0;
         g_boxes = boxes;
     }
     [self.overlay setNeedsDisplay];
+    static double lastDiag = 0;
+    const double now = CACurrentMediaTime();
+    if (now - lastDiag > 0.5) {
+        lastDiag = now;
+        PulsarWriteDiag([NSString stringWithFormat:
+            @"esp=1 stage=%s diag=%@ boxes=%zu players=%zu registry=%d readable=%u classCount=%u valid=%u unityBase=0x%llx",
+            StageText(frame.stage), [NSString stringWithUTF8String:frame.diagnostic.c_str()],
+            boxes.size(), frame.players.size(), frame.registryCount, frame.readableObjectCount,
+            frame.playerClassCount, frame.validPlayerCount, (unsigned long long)g_unityBase]);
+    }
 }
 
 - (void)onHandle {
@@ -168,13 +199,21 @@ static uintptr_t g_unityBase = 0;
 
 - (void)onEspToggle {
     g_espEnabled = self.espSwitch.isOn;
+    NSString *init = @"";
     if (g_espEnabled && !g_game) {
         if (!g_memory) g_memory = new SelfMemory();
         if (!g_unity) {
             UnityImage image;
-            if (FindUnityImage(image) && CheckUnityImage(image).empty()) {
+            std::string findDiag;
+            const bool found = FindUnityImage(image, &findDiag);
+            const std::string checkDiag = found ? CheckUnityImage(image) : std::string();
+            if (found && checkDiag.empty()) {
                 g_unityBase = image.base;
                 g_unity = new DeviceUnity(image.base);
+            } else {
+                init = [NSString stringWithFormat:@"unity fail find=%d findDiag=%@ check=%@",
+                        found, [NSString stringWithUTF8String:findDiag.c_str()],
+                        [NSString stringWithUTF8String:checkDiag.c_str()]];
             }
         }
         if (g_unity) g_game = new Game(*g_memory, *g_unity, g_unityBase);
@@ -183,6 +222,7 @@ static uintptr_t g_unityBase = 0;
         std::lock_guard<std::mutex> lock(g_boxesMutex);
         g_boxes.clear();
     }
+    PulsarWriteDiag([NSString stringWithFormat:@"toggle on=%d game=%d %@", g_espEnabled, g_game != nullptr, init]);
     [self.overlay setNeedsDisplay];
 }
 
@@ -199,14 +239,23 @@ __attribute__((constructor)) static void PulsarInternalStart(void) {
             writeToFile:[dir stringByAppendingPathComponent:@"internal-ready.txt"]
              atomically:YES encoding:NSUTF8StringEncoding error:nil];
         dispatch_async(dispatch_get_main_queue(), ^{
-            UIWindow *window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+            UIWindowScene *scene = nil;
+            for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+                if (![candidate isKindOfClass:[UIWindowScene class]]) continue;
+                if (candidate.activationState == UISceneActivationStateForegroundActive) { scene = (UIWindowScene *)candidate; break; }
+                if (!scene) scene = (UIWindowScene *)candidate;
+            }
+            UIWindow *window = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                                     : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+            window.frame = UIScreen.mainScreen.bounds;
             window.windowLevel = UIWindowLevelAlert + 1;
             window.backgroundColor = [UIColor clearColor];
             window.opaque = NO;
             window.rootViewController = [[PulsarInternalController alloc] init];
             window.hidden = NO;
             g_overlayWindow = window;
-            NSLog(@"[PulsarInternal] overlay window up in pid %d", (int)getpid());
+            NSLog(@"[PulsarInternal] overlay window up in pid %d scene=%d", (int)getpid(), scene != nil);
+            PulsarWriteDiag([NSString stringWithFormat:@"window up scene=%d", scene != nil]);
         });
     }
 }

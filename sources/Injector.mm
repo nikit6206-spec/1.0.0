@@ -641,7 +641,7 @@ static NSString *GameDataContainer(void) {
                             }
                         }
                     }
-                    if (jbroot.length) {
+                    if (!jbrootPayload.length && jbroot.length) {
                         NSString *rootDestination = [[jbroot stringByAppendingPathComponent:@"usr/lib/pulsar-internal"]
                                                      stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
                         if (PulsarCopyAsRoot(source, rootDestination, log) &&
@@ -919,6 +919,10 @@ static NSString *GameDataContainer(void) {
                          HasImage(task, [dylibName stringByAppendingString:@".dylib"].UTF8String);
             }
             log(loaded ? @"module loaded in the game" : @"module not seen in the game image list");
+            NSString *diagFile = [directory stringByAppendingPathComponent:@"pulsar-diag.txt"];
+            NSString *diagText = [NSString stringWithContentsOfFile:diagFile encoding:NSUTF8StringEncoding error:nil];
+            if (diagText.length) log([NSString stringWithFormat:@"internal diag: %@", diagText]);
+            else log(@"internal diag: (none yet)");
             mach_port_deallocate(mach_task_self(), task);
             ok = loaded;
         } while (NO);
