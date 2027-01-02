@@ -248,6 +248,12 @@ static NSString *GameDataContainer(void) {
                         NSError *jbrootError = nil;
                         [[NSFileManager defaultManager] createDirectoryAtPath:jbrootDirectory withIntermediateDirectories:YES attributes:nil error:&jbrootError];
                         jbrootPayload = [jbrootDirectory stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
+                        if ([[NSFileManager defaultManager] fileExistsAtPath:jbrootPayload]) {
+                            path = jbrootPayload;
+                            log([NSString stringWithFormat:@"jbroot payload: %@", path]);
+                            jbrootError = nil;
+                            goto jbroot_done;
+                        }
                         [[NSFileManager defaultManager] removeItemAtPath:jbrootPayload error:nil];
                         if ([[NSFileManager defaultManager] copyItemAtPath:source toPath:jbrootPayload error:&jbrootError]) {
                             chmod(jbrootPayload.UTF8String, 0644);
@@ -257,6 +263,7 @@ static NSString *GameDataContainer(void) {
                             log([NSString stringWithFormat:@"jbroot copy failed: %@", jbrootError.localizedDescription]);
                             jbrootPayload = nil;
                         }
+                    jbroot_done: ;
                     }
                     if (!jbrootPayload.length) {
                     NSString *tmpPayload = [@"/var/tmp" stringByAppendingPathComponent:
