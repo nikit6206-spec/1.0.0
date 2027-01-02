@@ -945,6 +945,14 @@ static NSString *GameDataContainer(void) {
                 }
             }
 
+            // The parked thread has done its job; do not leave a spinning
+            // thread inside the game process.
+            if (parked != MACH_PORT_NULL) {
+                const kern_return_t terminate = thread_terminate(parked);
+                log([NSString stringWithFormat:@"parked thread terminated=%d", (int)terminate]);
+                mach_port_deallocate(mach_task_self(), parked);
+            }
+
             NSString *marker = [directory stringByAppendingPathComponent:@"internal-ready.txt"];
             BOOL loaded = NO;
             for (int attempt = 0; attempt < 40 && !loaded; ++attempt) {
