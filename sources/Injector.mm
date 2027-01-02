@@ -577,6 +577,7 @@ static NSString *GameDataContainer(void) {
             NSError *error = nil;
             [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:&error];
             NSString *path = [directory stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
+            NSString *stalePayload = nil;
             [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
             if (![[NSFileManager defaultManager] copyItemAtPath:source toPath:path error:&error]) {
                 log([NSString stringWithFormat:@"payload copy failed: %@", error.localizedDescription]);
@@ -618,7 +619,6 @@ static NSString *GameDataContainer(void) {
                         }
                     }
                     NSString *jbrootPayload = nil;
-                    NSString *stalePayload = nil;
                     if (jbroot.length) {
                         NSData *payloadData = [NSData dataWithContentsOfFile:source];
                         NSString *rootDirectory = [jbroot stringByAppendingPathComponent:@"usr/lib/pulsar-internal"];
@@ -936,8 +936,6 @@ static NSString *GameDataContainer(void) {
                             log([NSString stringWithFormat:@"crash tail: %@", [text substringWithRange:NSMakeRange(start, length)]]);
                         }
                     }
-                }
-
                 }
             }
 
