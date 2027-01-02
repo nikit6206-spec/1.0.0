@@ -343,8 +343,18 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
                     if (opcode == 0xA0) skip = PulsarUleb(&p);
                     else if (opcode == 0xB0) skip = immediate * 8;
                     else if (opcode == 0xC0) { count = PulsarUleb(&p); skip = PulsarUleb(&p); }
-                    void *resolved = symbol[0] ? dlsym(RTLD_DEFAULT, symbol) : NULL;
-                    if (!resolved) missing++;
+                    void *resolved = NULL;
+                    if (strncmp(symbol, "_OBJC_CLASS_$_", 14) == 0) {
+                        resolved = (void *)objc_getClass(symbol + 14);
+                    } else if (strncmp(symbol, "_OBJC_METACLASS_$_", 18) == 0) {
+                        resolved = (void *)objc_getMetaClass(symbol + 18);
+                    } else if (symbol[0]) {
+                        resolved = dlsym(RTLD_DEFAULT, symbol);
+                    }
+                    if (!resolved) {
+                        missing++;
+                        log([NSString stringWithFormat:@"manual: missing symbol %s", symbol]);
+                    }
                     for (uint64_t k = 0; k < count && segIndex < segmentCount; ++k) {
                         uint64_t target = base + segments[segIndex].vmaddr + segOffset + (uint64_t)addend;
                         PulsarWrite64(task, target, (uint64_t)resolved);
