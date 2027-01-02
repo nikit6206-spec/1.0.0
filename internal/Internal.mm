@@ -150,39 +150,6 @@ static uintptr_t g_unityBase = 0;
 - (void)onHandle {
     g_uiVisible = !g_uiVisible;
     self.panel.hidden = !g_uiVisible;
-
-    [NSTimer scheduledTimerWithTimeInterval:0.03 target:self selector:@selector(espTick) userInfo:nil repeats:YES];
-}
-
-- (void)espTick {
-    if (!g_espEnabled || !g_game) return;
-    ReadOptions options;
-    options.bones = NO;
-    options.names = NO;
-    options.weapons = NO;
-    const Frame frame = g_game->read((uint64_t)(CACurrentMediaTime() * 1000.0), options);
-    std::vector<PulsarBox> boxes;
-    if (frame.stage == Stage::Ok) {
-        const CGFloat width = self.overlay.bounds.size.width;
-        const CGFloat height = self.overlay.bounds.size.height;
-        for (const Player &p : frame.players) {
-            Vec3 head = p.root;
-            head.y += 1.75f;
-            Vec2 top, foot;
-            if (!WorldToScreen(frame.viewProjection, head, width, height, top)) continue;
-            if (!WorldToScreen(frame.viewProjection, p.root, width, height, foot)) continue;
-            const CGFloat boxHeight = foot.y - top.y;
-            if (boxHeight < 2 || boxHeight > height * 3) continue;
-            const CGFloat boxWidth = boxHeight * 0.5;
-            const CGFloat x = (top.x + foot.x) * 0.5 - boxWidth * 0.5;
-            boxes.push_back({CGRectMake(x, top.y, boxWidth, boxHeight), 1.0});
-        }
-    }
-    {
-        std::lock_guard<std::mutex> lock(g_boxesMutex);
-        g_boxes = boxes;
-    }
-    [self.overlay setNeedsDisplay];
 }
 
 - (void)onHandlePan:(UIPanGestureRecognizer *)pan {
