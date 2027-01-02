@@ -252,157 +252,62 @@ static NSString *GameDataContainer(void) {
                  (unsigned long long)(uint64_t)bootstrap,
                  (unsigned long long)slidLoop]);
 
-            // Axiom's sequence: the payload lives in the game's container, the
-            // game receives a sandbox extension for that exact file, and the
-            // remote call runs on a real pthread, not on a bare mach thread.
-            void *consumeAddress = dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
+            // Axiom's pattern: one parked thread (sitting in the `b .` gadget)
+            // whose thread state we rewrite for every call: x0.. carry the
+            // arguments, pc = the function, lr = the loop gadget so the
+            // function returns right back into the park. The kernel signs the
+            // pc for arm64e, so retab inside dlopen is happy.
+            mach_vm_address_t callStack = 0;
+            if (mach_vm_allocate(task, &callStack, 0x8000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+                log(@"call stack allocation failed");
+                break;
+            }
+            arm_thread_state64_t parkState;
+            memset(&parkState, 0, sizeof(parkState));
+            parkState.__pc = slidLoop;
+            parkState.__lr = slidLoop;
+            parkState.__sp = (uint64_t)(callStack + 0x7000);
+            thread_t parked = MACH_PORT_NULL;
+            const kern_return_t parkCreated = thread_create_running(task, ARM_THREAD_STATE64,
+                                                                    (thread_state_t)&parkState,
+                                                                    ARM_THREAD_STATE64_COUNT, &parked);
+            log([NSString stringWithFormat:@"parked thread port=0x%x kr=%d", parked, (int)parkCreated]);
+            if (parkCreated != KERN_SUCCESS) break;
+            usleep(200000);
 
-            mach_vm_address_t stack = 0;
-            const kern_return_t stackResult = mach_vm_allocate(task, &stack, 0x8000, VM_FLAGS_ANYWHERE);
-            log([NSString stringWithFormat:@"stack page: 0x%llx kr=%d", (unsigned long long)stack, (int)stackResult]);
-            if (stackResult != KERN_SUCCESS) break;
-
-            // Every remote call needs a fresh mach thread: the bootstrap turns
-            // the thread into a pthread that exits as soon as its start routine
-            // returns, so one thread serves exactly one call.
-            auto bootstrapCall = [&](uint64_t fn, uint64_t arg, int maxPolls) -> uint64_t {
-                mach_vm_address_t slot = 0;
-                if (!bootstrap || !slidLoop ||
-                    mach_vm_allocate(task, &slot, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
-                arm_thread_state64_t state;
-                memset(&state, 0, sizeof(state));
-                state.__x[0] = (uint64_t)slot;
-                state.__x[1] = 0;
-                state.__x[2] = fn;
-                state.__x[3] = arg;
-                state.__pc = (uint64_t)bootstrap;
-                state.__lr = slidLoop;
-                state.__sp = (uint64_t)(stack + 0x7000);
-                thread_t thread = MACH_PORT_NULL;
-                const kern_return_t cr = thread_create_running(task, ARM_THREAD_STATE64,
-                                                               (thread_state_t)&state,
-                                                               ARM_THREAD_STATE64_COUNT, &thread);
-                if (cr != KERN_SUCCESS) { log([NSString stringWithFormat:@"thread_create_running kr=%d", (int)cr]); return 0; }
-                const kern_return_t resumeResult = thread_resume(thread);
-                log([NSString stringWithFormat:@"thread created port=0x%x resume=%d", thread, (int)resumeResult]);
+            auto remoteCall = [&](uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) -> uint64_t {
+                arm_thread_state64_t callState;
+                memset(&callState, 0, sizeof(callState));
+                callState.__x[0] = a0;
+                callState.__x[1] = a1;
+                callState.__x[2] = a2;
+                callState.__x[3] = a3;
+                callState.__pc = fn;
+                callState.__lr = slidLoop;
+                callState.__sp = (uint64_t)(callStack + 0x7000);
+                const kern_return_t sr = thread_set_state(parked, ARM_THREAD_STATE64,
+                                                          (thread_state_t)&callState, ARM_THREAD_STATE64_COUNT);
+                const kern_return_t rr = thread_resume(parked);
                 arm_thread_state64_t observed;
                 memset(&observed, 0, sizeof(observed));
-                mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
+                mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
                 int polls = 0;
-                // The game is suspended while the injector is in the foreground,
-                // so the remote thread may sit on its very first instruction for
-                // a while; poll until it leaves the bootstrap.
-                for (; polls < maxPolls; ++polls) {
+                for (; polls < 60; ++polls) {
                     usleep(100000);
-                    observedCount = ARM_THREAD_STATE64_COUNT;
-                    thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
-                    if (observed.__pc != (uint64_t)bootstrap) break;
+                    count = ARM_THREAD_STATE64_COUNT;
+                    if (thread_get_state(parked, ARM_THREAD_STATE64, (thread_state_t)&observed, &count) != KERN_SUCCESS) break;
+                    if (observed.__pc == slidLoop) break;
                     if (kill(pid, 0) != 0) break;
                 }
-                log([NSString stringWithFormat:@"remote call fn=0x%llx slot=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx x0=0x%llx polls=%d gameAlive=%d",
-                     (unsigned long long)fn, (unsigned long long)slot,
-                     (unsigned long long)observed.__pc, (unsigned long long)observed.__lr,
-                     (unsigned long long)observed.__sp, (unsigned long long)observed.__x[0],
+                log([NSString stringWithFormat:@"call fn=0x%llx set=%d resume=%d pc=0x%llx x0=0x%llx polls=%d gameAlive=%d",
+                     (unsigned long long)fn, (int)sr, (int)rr,
+                     (unsigned long long)observed.__pc, (unsigned long long)observed.__x[0],
                      polls, kill(pid, 0) == 0]);
-                mach_port_deallocate(mach_task_self(), thread);
                 return observed.__x[0];
             };
 
-            if (consumeAddress) {
-                // Reading the payload may need either the executable grant or
-                // the plain read grant; issue both and consume both.
-                const char *classes[] = {"com.apple.sandbox.executable", "com.apple.app-sandbox.read"};
-                typedef char *(*IssueByPid)(const char *, const char *, uint32_t, pid_t);
-                typedef char *(*IssueByToken)(const char *, const char *, uint32_t, audit_token_t *);
-                for (int i = 0; i < 2; ++i) {
-                    IssueByPid byPid = (IssueByPid)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process_by_pid");
-                    IssueByToken byToken = (IssueByToken)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process");
-                    char *one = nullptr;
-                    errno = 0;
-                    if (byPid) one = byPid(classes[i], path.UTF8String, 0, pid);
-                    else if (byToken) {
-                        audit_token_t audit{};
-                        mach_msg_type_number_t auditCount = TASK_AUDIT_TOKEN_COUNT;
-                        if (task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&audit, &auditCount) == KERN_SUCCESS)
-                            one = byToken(classes[i], path.UTF8String, 0, &audit);
-                    }
-                    if (!one) { log([NSString stringWithFormat:@"sandbox grant %s: issue failed errno=%d", classes[i], errno]); continue; }
-                    const size_t tokenLength = strnlen(one, 4096);
-                    if (!tokenLength || tokenLength >= 4096) { log([NSString stringWithFormat:@"sandbox grant %s: bad token len=%zu", classes[i], tokenLength]); continue; }
-                    mach_vm_address_t remote = 0;
-                    const kern_return_t allocateResult = mach_vm_allocate(task, &remote, 0x1000, VM_FLAGS_ANYWHERE);
-                    const kern_return_t writeResult = allocateResult == KERN_SUCCESS
-                        ? mach_vm_write(task, remote, (vm_offset_t)one, (mach_msg_type_number_t)tokenLength + 1) : allocateResult;
-                    log([NSString stringWithFormat:@"sandbox grant %s: token=0x%llx page=0x%llx allocate=%d write=%d",
-                         classes[i], (unsigned long long)one, (unsigned long long)remote,
-                         (int)allocateResult, (int)writeResult]);
-                    if (writeResult != KERN_SUCCESS) continue;
-                    bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remote, 0);
-                }
-            }
-            // dlopen needs a real pthread (TLS), and it needs x1 to carry
-            // RTLD_NOW. So the pthread start routine is a small stub that
-            // loads its arguments from a context block, calls dlopen, then
-            // dlerror on the same thread and stores both results.
-            uint64_t handle = 0;
-            {
-                mach_vm_address_t stub = 0;
-                mach_vm_address_t results = 0;
-                mach_vm_address_t context = 0;
-                if (mach_vm_allocate(task, &stub, 0x4000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
-                    mach_vm_allocate(task, &results, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
-                    mach_vm_allocate(task, &context, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
-                    log(@"stub allocation failed");
-                    break;
-                }
-                const uint32_t code[] = {
-                    0xAA0003F3, 0xF9400269, 0xD63F0120, 0xF9400E6B, 0xF9000160,
-                    0xF9401660, 0xF9401E61, 0xF9400669, 0xD63F0120, 0xF9400E6B,
-                    0xF9000560, 0xF9401A60, 0xF9401E61, 0xF9400669, 0xD63F0120,
-                    0xF9400E6B, 0xF9000960, 0xF9400A6A, 0xD63F0140, 0xF9400E6B,
-                    0xF9000D60, 0xF940126C, 0xD61F0180,
-                };
-                mach_vm_write(task, stub, (vm_offset_t)code, sizeof(code));
-                const kern_return_t protectResult = mach_vm_protect(task, stub, 0x4000, false, VM_PROT_READ | VM_PROT_EXECUTE);
-                void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
-                void *getpidAddress = dlsym(RTLD_DEFAULT, "getpid");
-                const char *systemPath = "/System/Library/Frameworks/Foundation.framework/Foundation";
-                const uint64_t systemPathRemote = (uint64_t)context + 0x100;
-                mach_vm_write(task, systemPathRemote, (vm_offset_t)systemPath, (mach_msg_type_number_t)strlen(systemPath) + 1);
-                const uint64_t fields[8] = {
-                    (uint64_t)getpidAddress + slide,
-                    (uint64_t)dlopenAddress,
-                    (uint64_t)dlerrorAddress + slide,
-                    (uint64_t)results,
-                    slidLoop,
-                    systemPathRemote,
-                    (uint64_t)remotePath,
-                    2,
-                };
-                mach_vm_write(task, context, (vm_offset_t)fields, sizeof(fields));
-                log([NSString stringWithFormat:@"stub=0x%llx protect=%d", (unsigned long long)stub, (int)protectResult]);
-                bootstrapCall((uint64_t)stub, (uint64_t)context, 0);
-                // The game is frozen while the injector is on screen, so the
-                // queued call only runs once the player returns to the game.
-                // Poll the result cell instead of forcing the call to finish.
-                uint64_t values[4] = {};
-                kern_return_t readResult = KERN_FAILURE;
-                for (int attempt = 0; attempt < 80; ++attempt) {
-                    usleep(250000);
-                    readResult = ReadMemory(task, results, values, sizeof(values));
-                    if (readResult == KERN_SUCCESS && values[0] != 0) break;
-                    if (kill(pid, 0) != 0) break;
-                }
-                log([NSString stringWithFormat:@"stub call read=%d getpid=%llu sys=0x%llx payload=0x%llx error=0x%llx gameAlive=%d",
-                     (int)readResult, (unsigned long long)values[0], (unsigned long long)values[1],
-                     (unsigned long long)values[2], (unsigned long long)values[3], kill(pid, 0) == 0]);
-                if (readResult == KERN_SUCCESS && values[3] > 0x10000) {
-                    char message[256] = {};
-                    if (ReadMemory(task, values[3], message, sizeof(message) - 1) == KERN_SUCCESS)
-                        log([NSString stringWithFormat:@"dlopen error: %s", message]);
-                }
-                handle = readResult == KERN_SUCCESS ? values[2] : 0;
-            }
+            const uint64_t handle = remoteCall((uint64_t)dlopenAddress, (uint64_t)remotePath, 2, 0, 0);
+            log([NSString stringWithFormat:@"dlopen handle=0x%llx", (unsigned long long)handle]);
 
             NSString *marker = [directory stringByAppendingPathComponent:@"internal-ready.txt"];
             BOOL loaded = NO;
