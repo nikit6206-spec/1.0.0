@@ -233,6 +233,17 @@ static NSString *GameDataContainer(void) {
                     log([NSString stringWithFormat:@"bundle payload: %@", path]);
                 } else {
                     log([NSString stringWithFormat:@"bundle copy failed: %@", bundleError.localizedDescription]);
+                    NSString *tmpPayload = [@"/var/tmp" stringByAppendingPathComponent:
+                        [@"pulsar-" stringByAppendingString:[dylibName stringByAppendingString:@".dylib"]]];
+                    NSError *tmpError = nil;
+                    [[NSFileManager defaultManager] removeItemAtPath:tmpPayload error:nil];
+                    if ([[NSFileManager defaultManager] copyItemAtPath:source toPath:tmpPayload error:&tmpError]) {
+                        chmod(tmpPayload.UTF8String, 0644);
+                        path = tmpPayload;
+                        log([NSString stringWithFormat:@"tmp payload: %@", path]);
+                    } else {
+                        log([NSString stringWithFormat:@"tmp copy failed: %@", tmpError.localizedDescription]);
+                    }
                 }
             }
 
