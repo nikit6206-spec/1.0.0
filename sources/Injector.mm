@@ -216,6 +216,25 @@ static NSString *GameDataContainer(void) {
             task_t task = TaskForPid(pid, log);
             if (!MACH_PORT_VALID(task)) { log(@"no task port; giving up"); break; }
 
+            // The game's sandbox blocks mmap() of executables inside its data
+            // container; its own bundle is the place it is allowed to load
+            // code from, so try to stage the payload right next to the game
+            // binary first and fall back to the container.
+            char exePath[4096] = {};
+            if (proc_pidpath(pid, exePath, sizeof(exePath)) > 0) {
+                NSString *gameBundle = [[NSString stringWithUTF8String:exePath] stringByDeletingLastPathComponent];
+                NSString *bundlePayload = [gameBundle stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
+                NSError *bundleError = nil;
+                [[NSFileManager defaultManager] removeItemAtPath:bundlePayload error:nil];
+                if ([[NSFileManager defaultManager] copyItemAtPath:source toPath:bundlePayload error:&bundleError]) {
+                    chmod(bundlePayload.UTF8String, 0644);
+                    path = bundlePayload;
+                    log([NSString stringWithFormat:@"bundle payload: %@", path]);
+                } else {
+                    log([NSString stringWithFormat:@"bundle copy failed: %@", bundleError.localizedDescription]);
+                }
+            }
+
             TrustPayloadWithJailbreak(path, log);
             if (HasImage(task, [dylibName stringByAppendingString:@".dylib"].UTF8String)) {
                 log(@"module already loaded in the game");
