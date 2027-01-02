@@ -225,6 +225,9 @@ int main(int argc, char *argv[]) {
             errno = 0;
             const int mkdirResult = mkdir(directory.UTF8String, 0755);
             const int mkdirErrno = errno;
+            errno = 0;
+            const int chmodResult = chmod(directory.stringByDeletingLastPathComponent.UTF8String, 0777);
+            const int chmodErrno = errno;
             NSData *data = [NSData dataWithContentsOfFile:source];
             errno = 0;
             const int fd = open(destination.UTF8String, O_CREAT | O_TRUNC | O_WRONLY, 0644);
@@ -235,9 +238,9 @@ int main(int argc, char *argv[]) {
                 close(fd);
             }
             const BOOL copied = data.length > 0 && written == (ssize_t)data.length;
-            NSString *report = [NSString stringWithFormat:@"uid=%d euid=%d ext=(%lld,%lld,%lld) mkdir=%d/%d open=%d/%d written=%zd/%lu copied=%d dest=%@\n",
+            NSString *report = [NSString stringWithFormat:@"uid=%d euid=%d ext=(%lld,%lld,%lld) mkdir=%d/%d chmod=%d/%d open=%d/%d written=%zd/%lu copied=%d dest=%@\n",
                                 getuid(), geteuid(), consumed[0], consumed[1], consumed[2],
-                                mkdirResult, mkdirErrno, fd, openErrno,
+                                mkdirResult, mkdirErrno, chmodResult, chmodErrno, fd, openErrno,
                                 written, (unsigned long)data.length, copied, destination];
             [report writeToFile:@"/var/tmp/pulsar-helper.log" atomically:YES encoding:NSUTF8StringEncoding error:nil];
             fprintf(stderr, "%s", report.UTF8String);
