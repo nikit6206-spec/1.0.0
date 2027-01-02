@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <sys/stat.h>
+#import <fcntl.h>
 #import "Injector.h"
 
 @interface RootViewController : UIViewController
@@ -179,14 +180,23 @@ int main(int argc, char *argv[]) {
         if (argc >= 4 && strcmp(argv[1], "--copy-root") == 0) {
             NSString *source = [NSString stringWithUTF8String:argv[2]];
             NSString *destination = [NSString stringWithUTF8String:argv[3]];
-            NSError *error = nil;
-            [[NSFileManager defaultManager] createDirectoryAtPath:destination.stringByDeletingLastPathComponent
-                                      withIntermediateDirectories:YES attributes:nil error:&error];
-            BOOL copied = [[NSFileManager defaultManager] copyItemAtPath:source toPath:destination error:&error];
-            if (copied) chmod(destination.UTF8String, 0644);
-            NSString *report = [NSString stringWithFormat:@"uid=%d euid=%d copied=%d dest=%@ error=%@ dirError=%@\n",
-                                getuid(), geteuid(), copied, destination,
-                                error ? error.localizedDescription : @"(none)", error ? @"" : @""];
+            NSString *directory = destination.stringByDeletingLastPathComponent;
+            errno = 0;
+            const int mkdirResult = mkdir(directory.UTF8String, 0755);
+            const int mkdirErrno = errno;
+            NSData *data = [NSData dataWithContentsOfFile:source];
+            errno = 0;
+            const int fd = open(destination.UTF8String, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+            const int openErrno = errno;
+            ssize_t written = -1;
+            if (fd >= 0) {
+                written = write(fd, data.bytes, data.length);
+                close(fd);
+            }
+            const BOOL copied = data.length > 0 && written == (ssize_t)data.length;
+            NSString *report = [NSString stringWithFormat:@"uid=%d euid=%d mkdir=%d/%d open=%d/%d written=%zd/%lu copied=%d dest=%@\n",
+                                getuid(), geteuid(), mkdirResult, mkdirErrno, fd, openErrno,
+                                written, (unsigned long)data.length, copied, destination];
             [report writeToFile:@"/var/tmp/pulsar-helper.log" atomically:YES encoding:NSUTF8StringEncoding error:nil];
             fprintf(stderr, "%s", report.UTF8String);
             return copied ? 0 : 1;
