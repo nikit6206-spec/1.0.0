@@ -4,6 +4,8 @@
 #include <vector>
 #include <mutex>
 #include <cmath>
+#include "Game.h"
+#include "Device.h"
 
 // Internal overlay: a transparent window above the game with its own small
 // menu. Geometry for the boxes lives in a simple list the renderer draws from;
@@ -18,6 +20,10 @@ static std::vector<PulsarBox> g_boxes;
 static std::mutex g_boxesMutex;
 static BOOL g_espEnabled = NO;
 static BOOL g_uiVisible = YES;
+static SelfMemory *g_memory = nullptr;
+static DeviceUnity *g_unity = nullptr;
+static Game *g_game = nullptr;
+static uintptr_t g_unityBase = 0;
 
 @interface PulsarOverlayView : UIView
 @end
@@ -106,11 +112,77 @@ static BOOL g_uiVisible = YES;
     [self.panel addSubview:self.espSwitch];
 
     self.panel.hidden = !g_uiVisible;
+
+    [NSTimer scheduledTimerWithTimeInterval:0.03 target:self selector:@selector(espTick) userInfo:nil repeats:YES];
+}
+
+- (void)espTick {
+    if (!g_espEnabled || !g_game) return;
+    ReadOptions options;
+    options.bones = NO;
+    options.names = NO;
+    options.weapons = NO;
+    const Frame frame = g_game->read((uint64_t)(CACurrentMediaTime() * 1000.0), options);
+    std::vector<PulsarBox> boxes;
+    if (frame.stage == Stage::Ok) {
+        const CGFloat width = self.overlay.bounds.size.width;
+        const CGFloat height = self.overlay.bounds.size.height;
+        for (const Player &p : frame.players) {
+            Vec3 head = p.root;
+            head.y += 1.75f;
+            Vec2 top, foot;
+            if (!WorldToScreen(frame.viewProjection, head, width, height, top)) continue;
+            if (!WorldToScreen(frame.viewProjection, p.root, width, height, foot)) continue;
+            const CGFloat boxHeight = foot.y - top.y;
+            if (boxHeight < 2 || boxHeight > height * 3) continue;
+            const CGFloat boxWidth = boxHeight * 0.5;
+            const CGFloat x = (top.x + foot.x) * 0.5 - boxWidth * 0.5;
+            boxes.push_back({CGRectMake(x, top.y, boxWidth, boxHeight), 1.0});
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_boxesMutex);
+        g_boxes = boxes;
+    }
+    [self.overlay setNeedsDisplay];
 }
 
 - (void)onHandle {
     g_uiVisible = !g_uiVisible;
     self.panel.hidden = !g_uiVisible;
+
+    [NSTimer scheduledTimerWithTimeInterval:0.03 target:self selector:@selector(espTick) userInfo:nil repeats:YES];
+}
+
+- (void)espTick {
+    if (!g_espEnabled || !g_game) return;
+    ReadOptions options;
+    options.bones = NO;
+    options.names = NO;
+    options.weapons = NO;
+    const Frame frame = g_game->read((uint64_t)(CACurrentMediaTime() * 1000.0), options);
+    std::vector<PulsarBox> boxes;
+    if (frame.stage == Stage::Ok) {
+        const CGFloat width = self.overlay.bounds.size.width;
+        const CGFloat height = self.overlay.bounds.size.height;
+        for (const Player &p : frame.players) {
+            Vec3 head = p.root;
+            head.y += 1.75f;
+            Vec2 top, foot;
+            if (!WorldToScreen(frame.viewProjection, head, width, height, top)) continue;
+            if (!WorldToScreen(frame.viewProjection, p.root, width, height, foot)) continue;
+            const CGFloat boxHeight = foot.y - top.y;
+            if (boxHeight < 2 || boxHeight > height * 3) continue;
+            const CGFloat boxWidth = boxHeight * 0.5;
+            const CGFloat x = (top.x + foot.x) * 0.5 - boxWidth * 0.5;
+            boxes.push_back({CGRectMake(x, top.y, boxWidth, boxHeight), 1.0});
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_boxesMutex);
+        g_boxes = boxes;
+    }
+    [self.overlay setNeedsDisplay];
 }
 
 - (void)onHandlePan:(UIPanGestureRecognizer *)pan {
@@ -129,16 +201,22 @@ static BOOL g_uiVisible = YES;
 
 - (void)onEspToggle {
     g_espEnabled = self.espSwitch.isOn;
-    if (g_espEnabled) {
-        std::lock_guard<std::mutex> lock(g_boxesMutex);
-        g_boxes.clear();
-        CGRect bounds = self.view.bounds;
-        g_boxes.push_back({CGRectMake(bounds.size.width / 2 - 40, bounds.size.height / 2 - 80, 80, 160), 1.0});
-    } else {
+    if (g_espEnabled && !g_game) {
+        if (!g_memory) g_memory = new SelfMemory();
+        if (!g_unity) {
+            UnityImage image;
+            if (FindUnityImage(image) && CheckUnityImage(image).empty()) {
+                g_unityBase = image.base;
+                g_unity = new DeviceUnity(image.base);
+            }
+        }
+        if (g_unity) g_game = new Game(*g_memory, *g_unity, g_unityBase);
+    }
+    if (!g_espEnabled) {
         std::lock_guard<std::mutex> lock(g_boxesMutex);
         g_boxes.clear();
     }
-    dispatch_async(dispatch_get_main_queue(), ^{ [self.overlay setNeedsDisplay]; });
+    [self.overlay setNeedsDisplay];
 }
 
 @end
