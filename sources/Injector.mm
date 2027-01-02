@@ -347,17 +347,17 @@ static NSString *GameDataContainer(void) {
                     break;
                 }
                 const uint32_t code[] = {
-                    0xAA0003ED, // mov x13, x0        (context pointer)
-                    0xF94015A0, // ldr x0, [x13, #40] (payload path)
-                    0xF94011A1, // ldr x1, [x13, #32] (RTLD_NOW)
-                    0xF94001A9, // ldr x9, [x13, #0]  (dlopen)
+                    0xAA0003F3, // mov x19, x0        (context; callee-saved across dlopen)
+                    0xF9401660, // ldr x0, [x19, #40] (payload path)
+                    0xF9401261, // ldr x1, [x19, #32] (RTLD_NOW)
+                    0xF9400269, // ldr x9, [x19, #0]  (dlopen)
                     0xD63F0120, // blr x9
-                    0xF94009AB, // ldr x11, [x13, #16] (results)
+                    0xF9400A6B, // ldr x11, [x19, #16] (results)
                     0xF9000160, // str x0, [x11]
-                    0xF94005AA, // ldr x10, [x13, #8] (dlerror)
+                    0xF940066A, // ldr x10, [x19, #8] (dlerror)
                     0xD63F0140, // blr x10
-                    0xF9002160, // str x0, [x11, #8]
-                    0xF9400DAC, // ldr x12, [x13, #24] (loop gadget)
+                    0xF9000560, // str x0, [x11, #8]
+                    0xF9400E6C, // ldr x12, [x19, #24] (loop gadget)
                     0xD61F0180, // br x12
                 };
                 mach_vm_write(task, stub, (vm_offset_t)code, sizeof(code));
