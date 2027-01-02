@@ -475,7 +475,9 @@ static BOOL PulsarCopyAsRoot(NSString *source, NSString *destination, void (^log
     int status = 0;
     waitpid(child, &status, 0);
     const BOOL ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-    log([NSString stringWithFormat:@"root copy status=0x%x ok=%d", status, ok]);
+    NSString *report = [NSString stringWithContentsOfFile:@"/var/tmp/pulsar-helper.log" encoding:NSUTF8StringEncoding error:nil];
+    log([NSString stringWithFormat:@"root copy status=0x%x ok=%d report=%@", status, ok,
+         report ? [report stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"(none)"]);
     return ok;
 }
 

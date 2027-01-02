@@ -184,8 +184,11 @@ int main(int argc, char *argv[]) {
                                       withIntermediateDirectories:YES attributes:nil error:&error];
             BOOL copied = [[NSFileManager defaultManager] copyItemAtPath:source toPath:destination error:&error];
             if (copied) chmod(destination.UTF8String, 0644);
-            fprintf(stderr, "copy-root uid=%d copied=%d error=%s\n", getuid(), copied,
-                    error ? error.localizedDescription.UTF8String : "");
+            NSString *report = [NSString stringWithFormat:@"uid=%d euid=%d copied=%d dest=%@ error=%@ dirError=%@\n",
+                                getuid(), geteuid(), copied, destination,
+                                error ? error.localizedDescription : @"(none)", error ? @"" : @""];
+            [report writeToFile:@"/var/tmp/pulsar-helper.log" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            fprintf(stderr, "%s", report.UTF8String);
             return copied ? 0 : 1;
         }
         return UIApplicationMain(argc, argv, nil, NSStringFromClass([AppDelegate class]));
