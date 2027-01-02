@@ -481,6 +481,30 @@ static BOOL PulsarCopyAsRoot(NSString *source, NSString *destination, void (^log
     return ok;
 }
 
+static BOOL PulsarSpawnSelfWithArgs(NSArray<NSString *> *extraArguments, void (^log)(NSString *)) {
+    NSString *executable = NSBundle.mainBundle.executablePath;
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_set_persona_np(&attributes, 99, 1);
+    posix_spawnattr_set_persona_uid_np(&attributes, 0);
+    posix_spawnattr_set_persona_gid_np(&attributes, 0);
+    NSMutableArray<NSString *> *full = [NSMutableArray arrayWithObject:executable];
+    [full addObjectsFromArray:extraArguments];
+    char **arguments = (char **)calloc(full.count + 1, sizeof(char *));
+    for (NSUInteger i = 0; i < full.count; ++i) arguments[i] = (char *)full[i].UTF8String;
+    pid_t child = 0;
+    const int spawnResult = posix_spawn(&child, executable.UTF8String, NULL, &attributes, arguments, environ);
+    free(arguments);
+    posix_spawnattr_destroy(&attributes);
+    if (spawnResult != 0) {
+        log([NSString stringWithFormat:@"helper spawn failed errno=%d", errno]);
+        return NO;
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 static NSString *GameDataContainer(void) {
     Class proxyClass = NSClassFromString(@"LSApplicationProxy");
     if (![proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) return nil;
@@ -841,6 +865,21 @@ static NSString *GameDataContainer(void) {
                 const BOOL manualLoaded = payloadData ?
                     PulsarManualLoad(task, payloadData, log, remoteCallOne, &manualBase) : NO;
                 log(manualLoaded ? @"manual map finished" : @"manual map failed");
+                NSString *crashCopy = [NSTemporaryDirectory() stringByAppendingPathComponent:@"pulsar-crash.ips"];
+                [[NSFileManager defaultManager] removeItemAtPath:crashCopy error:nil];
+                if (PulsarSpawnSelfWithArgs(@[@"--copy-crash", crashCopy], log)) {
+                    NSString *text = [NSString stringWithContentsOfFile:crashCopy encoding:NSUTF8StringEncoding error:nil];
+                    log([NSString stringWithFormat:@"crash report bytes=%lu", (unsigned long)text.length]);
+                    if (text.length) {
+                        NSRange range = [text rangeOfString:@"\"triggered\" : true"];
+                        if (range.location == NSNotFound) range = [text rangeOfString:@"triggered"];
+                        NSUInteger start = range.location == NSNotFound ? 0 :
+                            (range.location > 1200 ? range.location - 1200 : 0);
+                        NSUInteger available = text.length - start;
+                        NSUInteger length = available < 2000 ? available : 2000;
+                        log([NSString stringWithFormat:@"crash tail: %@", [text substringWithRange:NSMakeRange(start, length)]]);
+                    }
+                }
             }
 
             NSString *marker = [directory stringByAppendingPathComponent:@"internal-ready.txt"];

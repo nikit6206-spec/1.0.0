@@ -178,6 +178,32 @@ int main(int argc, char *argv[]) {
     @autoreleasepool {
         // Root helper mode (spawned with the TrollStore root persona):
         // pulsar-helper --copy-root <source> <destination>
+        if (argc >= 3 && strcmp(argv[1], "--copy-crash") == 0) {
+            NSString *destination = [NSString stringWithUTF8String:argv[2]];
+            NSString *crashDirectory = @"/private/var/mobile/Library/Logs/CrashReporter";
+            NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:crashDirectory error:nil];
+            NSString *newest = nil;
+            NSDate *newestDate = nil;
+            for (NSString *entry in entries) {
+                if (![entry.lowercaseString containsString:@"standoff"]) continue;
+                NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:
+                    [crashDirectory stringByAppendingPathComponent:entry] error:nil];
+                NSDate *date = attributes[NSFileModificationDate];
+                if (!newestDate || (date && [date compare:newestDate] == NSOrderedDescending)) {
+                    newestDate = date;
+                    newest = entry;
+                }
+            }
+            NSString *report = [NSString stringWithFormat:@"crash entries=%lu newest=%@\n", (unsigned long)entries.count, newest ?: @"(none)"];
+            BOOL copied = NO;
+            if (newest) {
+                NSString *source = [crashDirectory stringByAppendingPathComponent:newest];
+                copied = [[NSFileManager defaultManager] copyItemAtPath:source toPath:destination error:nil];
+            }
+            report = [report stringByAppendingFormat:@"copied=%d dest=%@\n", copied, destination];
+            [report writeToFile:@"/var/tmp/pulsar-helper.log" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            return copied ? 0 : 1;
+        }
         if (argc >= 4 && strcmp(argv[1], "--copy-root") == 0) {
             NSString *source = [NSString stringWithUTF8String:argv[2]];
             NSString *destination = [NSString stringWithUTF8String:argv[3]];
