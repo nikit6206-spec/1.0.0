@@ -170,6 +170,219 @@ static BOOL TrustPayloadWithJailbreak(NSString *payloadPath, void (^log)(NSStrin
     return NO;
 }
 
+
+struct PulsarMappedSegment { uint64_t vmaddr, vmsize, fileoff, filesize; uint32_t initprot; };
+
+static uint64_t PulsarUleb(const uint8_t **cursor) {
+    uint64_t result = 0;
+    int bit = 0;
+    const uint8_t *p = *cursor;
+    uint8_t byte;
+    do {
+        byte = *p++;
+        result |= (uint64_t)(byte & 0x7F) << bit;
+        bit += 7;
+    } while ((byte & 0x80) && bit < 64);
+    *cursor = p;
+    return result;
+}
+
+static int64_t PulsarSleb(const uint8_t **cursor) {
+    int64_t result = 0;
+    int bit = 0;
+    const uint8_t *p = *cursor;
+    uint8_t byte;
+    do {
+        byte = *p++;
+        result |= (int64_t)(byte & 0x7F) << bit;
+        bit += 7;
+    } while ((byte & 0x80) && bit < 64);
+    if (bit < 64 && (byte & 0x40)) result |= -(1LL << bit);
+    *cursor = p;
+    return result;
+}
+
+static void PulsarWrite64(task_t task, uint64_t address, uint64_t value) {
+    mach_vm_write(task, address, (vm_offset_t)&value, sizeof(value));
+}
+
+static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
+                             uint64_t (^callRemote)(uint64_t), uint64_t *outBase) {
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    const size_t length = data.length;
+    if (length < sizeof(struct mach_header_64)) { log(@"manual: empty file"); return NO; }
+    const struct mach_header_64 *header = (const struct mach_header_64 *)bytes;
+    if (header->magic != MH_MAGIC_64) { log(@"manual: not a 64-bit mach-o"); return NO; }
+
+    struct PulsarMappedSegment segments[8] = {};
+    int segmentCount = 0;
+    const struct dyld_info_command *dyldInfo = NULL;
+    uint64_t initAddr = 0, initSize = 0;
+    const uint8_t *cursor = bytes + sizeof(struct mach_header_64);
+    for (uint32_t i = 0; i < header->ncmds; ++i) {
+        const struct load_command *command = (const struct load_command *)cursor;
+        if (command->cmdsize < sizeof(struct load_command)) break;
+        if (command->cmd == LC_SEGMENT_64 && segmentCount < 8) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)command;
+            struct PulsarMappedSegment *mapped = &segments[segmentCount++];
+            mapped->vmaddr = seg->vmaddr;
+            mapped->vmsize = seg->vmsize;
+            mapped->fileoff = seg->fileoff;
+            mapped->filesize = seg->filesize;
+            mapped->initprot = seg->initprot;
+            const uint8_t *sections = (const uint8_t *)seg + sizeof(struct segment_command_64);
+            for (uint32_t k = 0; k < seg->nsects; ++k) {
+                const struct section_64 *section = (const struct section_64 *)(sections + k * sizeof(struct section_64));
+                if (strncmp(section->sectname, "__mod_init_func", 15) == 0) {
+                    initAddr = section->addr;
+                    initSize = section->size;
+                }
+            }
+        } else if ((command->cmd == LC_DYLD_INFO_ONLY || command->cmd == LC_DYLD_INFO) && !dyldInfo) {
+            dyldInfo = (const struct dyld_info_command *)command;
+        }
+        cursor += command->cmdsize;
+    }
+    if (!segmentCount) { log(@"manual: no segments"); return NO; }
+
+    uint64_t totalSize = 0;
+    for (int i = 0; i < segmentCount; ++i) {
+        uint64_t end = segments[i].vmaddr + segments[i].vmsize;
+        if (end > totalSize) totalSize = end;
+    }
+    totalSize = (totalSize + 0x3FFF) & ~0x3FFFULL;
+    mach_vm_address_t base = 0;
+    if (mach_vm_allocate(task, &base, totalSize, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+        log(@"manual: vm_allocate failed");
+        return NO;
+    }
+    for (int i = 0; i < segmentCount; ++i) {
+        if (segments[i].filesize) {
+            mach_vm_write(task, base + segments[i].vmaddr, (vm_offset_t)(bytes + segments[i].fileoff), (mach_msg_type_number_t)segments[i].filesize);
+        }
+    }
+    log([NSString stringWithFormat:@"manual: base=0x%llx size=0x%llx segs=%d", (unsigned long long)base, (unsigned long long)totalSize, segmentCount]);
+
+    // Rebase opcodes: intra-image pointers stored as vm addresses.
+    if (dyldInfo && dyldInfo->rebase_size) {
+        const uint8_t *p = bytes + dyldInfo->rebase_off;
+        const uint8_t *end = p + dyldInfo->rebase_size;
+        int type = 0, segIndex = 0;
+        uint64_t segOffset = 0;
+        int rebased = 0;
+        while (p < end) {
+            uint8_t byte = *p++;
+            uint8_t opcode = byte & 0xF0;
+            uint8_t immediate = byte & 0x0F;
+            switch (opcode) {
+                case 0x00: p = end; break;
+                case 0x10: type = immediate; break;
+                case 0x20: segIndex = immediate; segOffset = PulsarUleb(&p); break;
+                case 0x30: segOffset += PulsarUleb(&p); break;
+                case 0x40: segOffset += immediate * 8; break;
+                case 0x50:
+                case 0x60:
+                case 0x70:
+                case 0x80: {
+                    uint64_t count = (opcode == 0x50) ? immediate : PulsarUleb(&p);
+                    uint64_t skip = 0;
+                    if (opcode == 0x80) skip = PulsarUleb(&p);
+                    for (uint64_t k = 0; k < count && p <= end; ++k) {
+                        if (segIndex >= segmentCount) break;
+                        uint64_t target = base + segments[segIndex].vmaddr + segOffset;
+                        uint64_t fileAddress = segments[segIndex].vmaddr + segOffset;
+                        if (fileAddress + 8 <= length) {
+                            uint64_t original = 0;
+                            memcpy(&original, bytes + fileAddress, sizeof(original));
+                            PulsarWrite64(task, target, base + original);
+                            rebased++;
+                        }
+                        segOffset += 8;
+                        if (opcode == 0x70) { segOffset += PulsarUleb(&p); break; }
+                        if (opcode == 0x80) segOffset += skip;
+                    }
+                    break;
+                }
+                default: p = end; break;
+            }
+            (void)type;
+        }
+        log([NSString stringWithFormat:@"manual: rebased=%d", rebased]);
+    }
+
+    // Bind opcodes: imports resolve through this process's already mapped
+    // shared cache (identical addresses in the game).
+    if (dyldInfo && dyldInfo->bind_size) {
+        const uint8_t *p = bytes + dyldInfo->bind_off;
+        const uint8_t *end = p + dyldInfo->bind_size;
+        char symbol[256] = {};
+        int segIndex = 0;
+        uint64_t segOffset = 0;
+        int64_t addend = 0;
+        int bound = 0, missing = 0;
+        while (p < end) {
+            uint8_t byte = *p++;
+            uint8_t opcode = byte & 0xF0;
+            uint8_t immediate = byte & 0x0F;
+            if (opcode == 0x00) break;
+            switch (opcode) {
+                case 0x10: case 0x20: case 0x30: break;
+                case 0x40: {
+                    size_t n = 0;
+                    while (p < end && *p && n + 1 < sizeof(symbol)) symbol[n++] = (char)*p++;
+                    symbol[n] = 0;
+                    p++;
+                    break;
+                }
+                case 0x50: break;
+                case 0x60: addend = PulsarSleb(&p); break;
+                case 0x70: segIndex = immediate; segOffset = PulsarUleb(&p); break;
+                case 0x80: segOffset += PulsarUleb(&p); break;
+                case 0x90: case 0xA0: case 0xB0: case 0xC0: {
+                    uint64_t count = 1, skip = 0;
+                    if (opcode == 0xA0) skip = PulsarUleb(&p);
+                    else if (opcode == 0xB0) skip = immediate * 8;
+                    else if (opcode == 0xC0) { count = PulsarUleb(&p); skip = PulsarUleb(&p); }
+                    void *resolved = symbol[0] ? dlsym(RTLD_DEFAULT, symbol) : NULL;
+                    if (!resolved) missing++;
+                    for (uint64_t k = 0; k < count && segIndex < segmentCount; ++k) {
+                        uint64_t target = base + segments[segIndex].vmaddr + segOffset + (uint64_t)addend;
+                        PulsarWrite64(task, target, (uint64_t)resolved);
+                        bound++;
+                        segOffset += skip;
+                    }
+                    break;
+                }
+                default: p = end; break;
+            }
+        }
+        log([NSString stringWithFormat:@"manual: bound=%d missing=%d", bound, missing]);
+    }
+
+    // Segment protections.
+    for (int i = 0; i < segmentCount; ++i) {
+        vm_prot_t prot = 0;
+        if (segments[i].initprot & VM_PROT_READ) prot |= VM_PROT_READ;
+        if (segments[i].initprot & VM_PROT_WRITE) prot |= VM_PROT_WRITE;
+        if (segments[i].initprot & VM_PROT_EXECUTE) prot |= VM_PROT_EXECUTE;
+        mach_vm_protect(task, base + segments[i].vmaddr, segments[i].vmsize, false, prot);
+    }
+
+    // Run the initializers.
+    if (initAddr && initSize) {
+        int inits = (int)(initSize / 8);
+        for (int i = 0; i < inits; ++i) {
+            uint64_t original = 0;
+            memcpy(&original, bytes + initAddr + i * 8, sizeof(original));
+            const uint64_t functionAddress = base + original;
+            log([NSString stringWithFormat:@"manual: init %d at 0x%llx", i, (unsigned long long)functionAddress]);
+            callRemote(functionAddress);
+        }
+    }
+    *outBase = base;
+    return YES;
+}
+
 static NSString *GameDataContainer(void) {
     Class proxyClass = NSClassFromString(@"LSApplicationProxy");
     if (![proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) return nil;
@@ -500,6 +713,17 @@ static NSString *GameDataContainer(void) {
                             log([NSString stringWithFormat:@"dlerror hexlen=%lu", (unsigned long)text.length]);
                     }
                 }
+                // dyld will not map our file (sandbox), so map it ourselves:
+                // segments, rebase/bind and the module initializer.
+                log(@"manual mapping the payload");
+                NSData *payloadData = [NSData dataWithContentsOfFile:path];
+                uint64_t (^remoteCallOne)(uint64_t) = ^uint64_t(uint64_t fn) {
+                    return remoteCall(fn, 0, 0, 0, 0);
+                };
+                uint64_t manualBase = 0;
+                const BOOL manualLoaded = payloadData ?
+                    PulsarManualLoad(task, payloadData, log, remoteCallOne, &manualBase) : NO;
+                log(manualLoaded ? @"manual map finished" : @"manual map failed");
             }
 
             NSString *marker = [directory stringByAppendingPathComponent:@"internal-ready.txt"];
