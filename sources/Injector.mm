@@ -233,6 +233,32 @@ static NSString *GameDataContainer(void) {
                     log([NSString stringWithFormat:@"bundle payload: %@", path]);
                 } else {
                     log([NSString stringWithFormat:@"bundle copy failed: %@", bundleError.localizedDescription]);
+                    // RootHide lets the game mmap code from its jbroot usr/lib
+                    // (that is where Axiom keeps its payload).
+                    NSString *jbroot = nil;
+                    for (NSString *entry in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:nil]) {
+                        if ([entry hasPrefix:@".jbroot-"]) {
+                            jbroot = [@"/var/containers/Bundle/Application" stringByAppendingPathComponent:entry];
+                            break;
+                        }
+                    }
+                    NSString *jbrootPayload = nil;
+                    if (jbroot.length) {
+                        NSString *jbrootDirectory = [jbroot stringByAppendingPathComponent:@"usr/lib/pulsar-internal"];
+                        NSError *jbrootError = nil;
+                        [[NSFileManager defaultManager] createDirectoryAtPath:jbrootDirectory withIntermediateDirectories:YES attributes:nil error:&jbrootError];
+                        jbrootPayload = [jbrootDirectory stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
+                        [[NSFileManager defaultManager] removeItemAtPath:jbrootPayload error:nil];
+                        if ([[NSFileManager defaultManager] copyItemAtPath:source toPath:jbrootPayload error:&jbrootError]) {
+                            chmod(jbrootPayload.UTF8String, 0644);
+                            path = jbrootPayload;
+                            log([NSString stringWithFormat:@"jbroot payload: %@", path]);
+                        } else {
+                            log([NSString stringWithFormat:@"jbroot copy failed: %@", jbrootError.localizedDescription]);
+                            jbrootPayload = nil;
+                        }
+                    }
+                    if (!jbrootPayload.length) {
                     NSString *tmpPayload = [@"/var/tmp" stringByAppendingPathComponent:
                         [@"pulsar-" stringByAppendingString:[dylibName stringByAppendingString:@".dylib"]]];
                     NSError *tmpError = nil;
@@ -243,6 +269,7 @@ static NSString *GameDataContainer(void) {
                         log([NSString stringWithFormat:@"tmp payload: %@", path]);
                     } else {
                         log([NSString stringWithFormat:@"tmp copy failed: %@", tmpError.localizedDescription]);
+                    }
                     }
                 }
             }
