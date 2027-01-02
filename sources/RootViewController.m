@@ -216,10 +216,13 @@ int main(int argc, char *argv[]) {
             ConsumeFile consumeFile = (ConsumeFile)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
             const char *classes[] = {"com.apple.sandbox.executable", "com.apple.app-sandbox.read-write", "com.apple.app-sandbox.write"};
             int64_t consumed[3] = {-1, -1, -1};
+            if (argc >= 5 && argv[4][0] && consumeFile) {
+                consumed[0] = consumeFile(argv[4]);
+            }
             if (issueFile && consumeFile) {
                 for (int i = 0; i < 3; ++i) {
                     char *token = issueFile(classes[i], destination.UTF8String, 0);
-                    if (token) consumed[i] = consumeFile(token);
+                    if (token && consumed[i] < 0) consumed[i] = consumeFile(token);
                 }
             }
             errno = 0;

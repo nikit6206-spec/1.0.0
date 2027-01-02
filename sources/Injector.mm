@@ -453,8 +453,28 @@ extern "C" int posix_spawnattr_set_persona_gid_np(const posix_spawnattr_t *, uid
 
 // Re-run ourselves as root (TrollStore root-spawn persona) to place the payload
 // where the game's sandbox allows executable mappings.
+static NSString *PulsarIssueWriteToken(NSString *path, void (^log)(NSString *)) {
+    typedef char *(*Issue)(const char *, const char *, uint32_t, pid_t);
+    Issue issue = (Issue)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process_by_pid");
+    if (!issue) return nil;
+    const char *classes[] = {"com.apple.app-sandbox.read-write", "com.apple.sandbox.read-write",
+                             "com.apple.sandbox.executable", "com.apple.app-sandbox.read"};
+    for (int i = 0; i < 4; ++i) {
+        errno = 0;
+        char *token = issue(classes[i], path.UTF8String, 0, getpid());
+        log([NSString stringWithFormat:@"write token %s -> %@ errno=%d", classes[i], token ? @"ok" : @"nil", errno]);
+        if (token) {
+            NSString *result = [NSString stringWithUTF8String:token];
+            free(token);
+            return result;
+        }
+    }
+    return nil;
+}
+
 static BOOL PulsarCopyAsRoot(NSString *source, NSString *destination, void (^log)(NSString *)) {
     NSString *executable = NSBundle.mainBundle.executablePath;
+    NSString *token = PulsarIssueWriteToken(destination, log);
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
     posix_spawnattr_set_persona_np(&attributes, 99, 1);
@@ -465,6 +485,7 @@ static BOOL PulsarCopyAsRoot(NSString *source, NSString *destination, void (^log
         (char *)"--copy-root",
         (char *)source.UTF8String,
         (char *)destination.UTF8String,
+        (char *)(token.length ? token.UTF8String : ""),
         NULL,
     };
     // Replace this process with the root helper: a child spawned with the
@@ -597,72 +618,51 @@ static NSString *GameDataContainer(void) {
                         }
                     }
                     NSString *jbrootPayload = nil;
+                    NSString *stalePayload = nil;
                     if (jbroot.length) {
                         NSData *payloadData = [NSData dataWithContentsOfFile:source];
-                        NSArray<NSString *> *jbrootDirs = @[
-                            [jbroot stringByAppendingPathComponent:@"usr/lib/pulsar-internal"],
-                            [jbroot stringByAppendingPathComponent:@"tmp"],
-                        ];
+                        NSString *rootDirectory = [jbroot stringByAppendingPathComponent:@"usr/lib/pulsar-internal"];
+                        NSString *rootCandidate = [rootDirectory stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
+                        if ([[NSFileManager defaultManager] fileExistsAtPath:rootCandidate]) stalePayload = rootCandidate;
                         log([NSString stringWithFormat:@"uid=%d euid=%d groups=%d", getuid(), geteuid(), getgroups(0, NULL)]);
+                        // The game can only map code out of jbroot usr/lib, so the
+                        // fresh payload has to land exactly there.
                         errno = 0;
-                        const int setuidResult = setuid(0);
-                        log([NSString stringWithFormat:@"setuid(0) -> %d errno=%d now uid=%d euid=%d", setuidResult, errno, getuid(), geteuid()]);
-                        for (NSString *probeDirectory in @[[jbroot stringByAppendingPathComponent:@"usr/lib"], [jbroot stringByAppendingPathComponent:@"usr"], [jbroot stringByAppendingPathComponent:@"tmp"]]) {
-                            struct stat probeInfo;
-                            errno = 0;
-                            int probeResult = stat(probeDirectory.UTF8String, &probeInfo);
-                            log([NSString stringWithFormat:@"stat %@ -> %d uid=%u gid=%u mode=%o errno=%d",
-                                 probeDirectory, probeResult, (unsigned)probeInfo.st_uid, (unsigned)probeInfo.st_gid,
-                                 (unsigned)(probeInfo.st_mode & 07777), errno]);
-                        }
-                        for (NSString *jbrootDirectory in jbrootDirs) {
-                            errno = 0;
-                            mkdir(jbrootDirectory.UTF8String, 0755);
-                            NSString *candidate = [jbrootDirectory stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
-                            errno = 0;
-                            int fd = open(candidate.UTF8String, O_CREAT | O_TRUNC | O_WRONLY, 0644);
-                            log([NSString stringWithFormat:@"jbroot open %@ -> %d errno=%d (%s)", candidate, fd, errno, strerror(errno)]);
-                            if (fd < 0) continue;
-                            if (fd < 0 && [[NSFileManager defaultManager] fileExistsAtPath:candidate]) {
-                                jbrootPayload = candidate;
-                                path = candidate;
-                                log([NSString stringWithFormat:@"jbroot payload (already there): %@", path]);
-                                break;
-                            }
-                            if (fd < 0) continue;
+                        mkdir(rootDirectory.UTF8String, 0755);
+                        errno = 0;
+                        int fd = open(rootCandidate.UTF8String, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+                        log([NSString stringWithFormat:@"jbroot open %@ -> %d errno=%d (%s)", rootCandidate, fd, errno, strerror(errno)]);
+                        if (fd >= 0) {
                             ssize_t written = write(fd, payloadData.bytes, payloadData.length);
                             close(fd);
                             log([NSString stringWithFormat:@"jbroot write -> %zd of %lu", written, (unsigned long)payloadData.length]);
                             if (written == (ssize_t)payloadData.length) {
-                                jbrootPayload = candidate;
-                                path = candidate;
-                                log([NSString stringWithFormat:@"jbroot payload: %@", path]);
-                                break;
+                                jbrootPayload = rootCandidate;
+                                log([NSString stringWithFormat:@"jbroot payload: %@", jbrootPayload]);
                             }
                         }
-                    }
-                    if (!jbrootPayload.length && jbroot.length) {
-                        NSString *rootDestination = [[jbroot stringByAppendingPathComponent:@"usr/lib/pulsar-internal"]
-                                                     stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
-                        if (PulsarCopyAsRoot(source, rootDestination, log) &&
-                            [[NSFileManager defaultManager] fileExistsAtPath:rootDestination]) {
-                            jbrootPayload = rootDestination;
-                            path = rootDestination;
-                            log([NSString stringWithFormat:@"root payload: %@", path]);
+                        if (!jbrootPayload.length) {
+                            if (PulsarCopyAsRoot(source, rootCandidate, log) &&
+                                [[NSFileManager defaultManager] fileExistsAtPath:rootCandidate]) {
+                                jbrootPayload = rootCandidate;
+                                log([NSString stringWithFormat:@"root payload: %@", jbrootPayload]);
+                            }
                         }
-                    }
-                    if (!jbrootPayload.length) {
-                    NSString *tmpPayload = [@"/var/tmp" stringByAppendingPathComponent:
-                        [@"pulsar-" stringByAppendingString:[dylibName stringByAppendingString:@".dylib"]]];
-                    NSError *tmpError = nil;
-                    [[NSFileManager defaultManager] removeItemAtPath:tmpPayload error:nil];
-                    if ([[NSFileManager defaultManager] copyItemAtPath:source toPath:tmpPayload error:&tmpError]) {
-                        chmod(tmpPayload.UTF8String, 0644);
-                        path = tmpPayload;
-                        log([NSString stringWithFormat:@"tmp payload: %@", path]);
-                    } else {
-                        log([NSString stringWithFormat:@"tmp copy failed: %@", tmpError.localizedDescription]);
-                    }
+                        if (!jbrootPayload.length) {
+                            NSString *tmpCandidate = [[jbroot stringByAppendingPathComponent:@"tmp"]
+                                                      stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
+                            errno = 0;
+                            int tmpFd = open(tmpCandidate.UTF8String, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+                            log([NSString stringWithFormat:@"jbroot open %@ -> %d errno=%d (%s)", tmpCandidate, tmpFd, errno, strerror(errno)]);
+                            if (tmpFd >= 0) {
+                                ssize_t written = write(tmpFd, payloadData.bytes, payloadData.length);
+                                close(tmpFd);
+                                log([NSString stringWithFormat:@"jbroot write -> %zd of %lu", written, (unsigned long)payloadData.length]);
+                                if (written == (ssize_t)payloadData.length) jbrootPayload = tmpCandidate;
+                            }
+                        }
+                        if (jbrootPayload.length) path = jbrootPayload;
+                        log([NSString stringWithFormat:@"payload path: %@ (stale=%@)", path, stalePayload ?: @"(none)"]);
                     }
                 }
             }
@@ -883,31 +883,61 @@ static NSString *GameDataContainer(void) {
                             log([NSString stringWithFormat:@"dlerror hexlen=%lu", (unsigned long)text.length]);
                     }
                 }
-                // dyld will not map our file (sandbox), so map it ourselves:
-                // segments, rebase/bind and the module initializer.
-                log(@"manual mapping the payload");
-                NSData *payloadData = [NSData dataWithContentsOfFile:path];
-                uint64_t (^remoteCallOne)(uint64_t, uint64_t) = ^uint64_t(uint64_t fn, uint64_t a0) {
-                    return remoteCall(fn, a0, 0, 0, 0);
-                };
-                uint64_t manualBase = 0;
-                const BOOL manualLoaded = payloadData ?
-                    PulsarManualLoad(task, payloadData, log, remoteCallOne, &manualBase) : NO;
-                log(manualLoaded ? @"manual map finished" : @"manual map failed");
-                NSString *crashCopy = [NSTemporaryDirectory() stringByAppendingPathComponent:@"pulsar-crash.ips"];
-                [[NSFileManager defaultManager] removeItemAtPath:crashCopy error:nil];
-                if (PulsarSpawnSelfWithArgs(@[@"--copy-crash", crashCopy], log)) {
-                    NSString *text = [NSString stringWithContentsOfFile:crashCopy encoding:NSUTF8StringEncoding error:nil];
-                    log([NSString stringWithFormat:@"crash report bytes=%lu", (unsigned long)text.length]);
-                    if (text.length) {
-                        NSRange range = [text rangeOfString:@"\"triggered\" : true"];
-                        if (range.location == NSNotFound) range = [text rangeOfString:@"triggered"];
-                        NSUInteger start = range.location == NSNotFound ? 0 :
-                            (range.location > 1200 ? range.location - 1200 : 0);
-                        NSUInteger available = text.length - start;
-                        NSUInteger length = available < 2000 ? available : 2000;
-                        log([NSString stringWithFormat:@"crash tail: %@", [text substringWithRange:NSMakeRange(start, length)]]);
+                // dyld refused the fresh copy: fall back to whatever already
+                // sits in jbroot usr/lib (it is the one path the game's
+                // sandbox lets map code from).
+                if (stalePayload.length && ![path isEqualToString:stalePayload]) {
+                    NSString *staleDirectory = stalePayload.stringByDeletingLastPathComponent;
+                    (void)staleDirectory;
+                    for (int c = 0; consumeAddress && issueByPid && c < 2; ++c) {
+                        char *token = issueByPid(grantClasses[c], stalePayload.UTF8String, 0, pid);
+                        if (!token) continue;
+                        const size_t tokenLength = strnlen(token, 4096);
+                        mach_vm_address_t remoteToken = 0;
+                        if (mach_vm_allocate(task, &remoteToken, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) { free(token); continue; }
+                        mach_vm_write(task, remoteToken, (vm_offset_t)token, (mach_msg_type_number_t)tokenLength + 1);
+                        const uint64_t consumedStale = remoteCall((uint64_t)consumeAddress + slide, (uint64_t)remoteToken, 0, 0, 0);
+                        log([NSString stringWithFormat:@"stale sandbox consume %s -> 0x%llx", grantClasses[c], (unsigned long long)consumedStale]);
+                        free(token);
                     }
+                    mach_vm_address_t stalePathRemote = 0;
+                    if (mach_vm_allocate(task, &stalePathRemote, 0x1000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
+                        const char *staleUtf8 = stalePayload.UTF8String;
+                        mach_vm_write(task, stalePathRemote, (vm_offset_t)staleUtf8, (mach_msg_type_number_t)strlen(staleUtf8) + 1);
+                        const uint64_t staleHandle = remoteCall((uint64_t)dlopenAddress, (uint64_t)stalePathRemote, 2, 0, 0);
+                        log([NSString stringWithFormat:@"stale dlopen handle=0x%llx path=%@", (unsigned long long)staleHandle, stalePayload]);
+                    }
+                }
+                // (manual mapping is disabled: it crashes the game)
+                if (0) {
+                    // dyld will not map our file (sandbox), so map it ourselves:
+                    // segments, rebase/bind and the module initializer.
+                    log(@"manual mapping the payload");
+                    NSData *payloadData = [NSData dataWithContentsOfFile:path];
+                    uint64_t (^remoteCallOne)(uint64_t, uint64_t) = ^uint64_t(uint64_t fn, uint64_t a0) {
+                        return remoteCall(fn, a0, 0, 0, 0);
+                    };
+                    uint64_t manualBase = 0;
+                    const BOOL manualLoaded = payloadData ?
+                        PulsarManualLoad(task, payloadData, log, remoteCallOne, &manualBase) : NO;
+                    log(manualLoaded ? @"manual map finished" : @"manual map failed");
+                    NSString *crashCopy = [NSTemporaryDirectory() stringByAppendingPathComponent:@"pulsar-crash.ips"];
+                    [[NSFileManager defaultManager] removeItemAtPath:crashCopy error:nil];
+                    if (PulsarSpawnSelfWithArgs(@[@"--copy-crash", crashCopy], log)) {
+                        NSString *text = [NSString stringWithContentsOfFile:crashCopy encoding:NSUTF8StringEncoding error:nil];
+                        log([NSString stringWithFormat:@"crash report bytes=%lu", (unsigned long)text.length]);
+                        if (text.length) {
+                            NSRange range = [text rangeOfString:@"\"triggered\" : true"];
+                            if (range.location == NSNotFound) range = [text rangeOfString:@"triggered"];
+                            NSUInteger start = range.location == NSNotFound ? 0 :
+                                (range.location > 1200 ? range.location - 1200 : 0);
+                            NSUInteger available = text.length - start;
+                            NSUInteger length = available < 2000 ? available : 2000;
+                            log([NSString stringWithFormat:@"crash tail: %@", [text substringWithRange:NSMakeRange(start, length)]]);
+                        }
+                    }
+                }
+
                 }
             }
 
