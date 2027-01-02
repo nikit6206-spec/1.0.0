@@ -208,7 +208,7 @@ static void PulsarWrite64(task_t task, uint64_t address, uint64_t value) {
 }
 
 static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
-                             uint64_t (^callRemote)(uint64_t), uint64_t *outBase) {
+                             uint64_t (^callRemote)(uint64_t, uint64_t), uint64_t *outBase) {
     const uint8_t *bytes = (const uint8_t *)data.bytes;
     const size_t length = data.length;
     if (length < sizeof(struct mach_header_64)) { log(@"manual: empty file"); return NO; }
@@ -219,6 +219,8 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
     int segmentCount = 0;
     const struct dyld_info_command *dyldInfo = NULL;
     uint64_t initAddr = 0, initSize = 0;
+    uint64_t selrefAddr = 0, selrefSize = 0, selrefOffset = 0;
+    uint64_t classlistAddr = 0, classlistSize = 0, classlistOffset = 0;
     const uint8_t *cursor = bytes + sizeof(struct mach_header_64);
     for (uint32_t i = 0; i < header->ncmds; ++i) {
         const struct load_command *command = (const struct load_command *)cursor;
@@ -237,6 +239,14 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
                 if (strncmp(section->sectname, "__mod_init_func", 15) == 0) {
                     initAddr = section->addr;
                     initSize = section->size;
+                } else if (strncmp(section->sectname, "__objc_selrefs", 15) == 0) {
+                    selrefAddr = section->addr;
+                    selrefSize = section->size;
+                    selrefOffset = section->offset;
+                } else if (strncmp(section->sectname, "__objc_classlist", 17) == 0) {
+                    classlistAddr = section->addr;
+                    classlistSize = section->size;
+                    classlistOffset = section->offset;
                 }
             }
         } else if ((command->cmd == LC_DYLD_INFO_ONLY || command->cmd == LC_DYLD_INFO) && !dyldInfo) {
@@ -382,6 +392,22 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
         log([NSString stringWithFormat:@"manual: bound%s=%d missing=%d", pass == 0 ? "" : " (lazy)", bound, missing]);
     }
 
+    // Selector references must be registered with the objc runtime: without
+    // dyld nobody turns the in-image method-name strings into selectors.
+    void *selRegister = dlsym(RTLD_DEFAULT, "sel_registerName");
+    if (selrefAddr && selrefSize && selRegister) {
+        int fixed = 0;
+        for (uint64_t i = 0; i + 8 <= selrefSize; i += 8) {
+            uint64_t original = 0;
+            memcpy(&original, bytes + selrefOffset + i, sizeof(original));
+            if (!original) continue;
+            const uint64_t selector = callRemote((uint64_t)selRegister, base + original);
+            PulsarWrite64(task, base + selrefAddr + i, selector);
+            fixed++;
+        }
+        log([NSString stringWithFormat:@"manual: selectors fixed=%d", fixed]);
+    }
+
     // Segment protections.
     for (int i = 0; i < segmentCount; ++i) {
         vm_prot_t prot = 0;
@@ -389,6 +415,21 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
         if (segments[i].initprot & VM_PROT_WRITE) prot |= VM_PROT_WRITE;
         if (segments[i].initprot & VM_PROT_EXECUTE) prot |= VM_PROT_EXECUTE;
         mach_vm_protect(task, base + segments[i].vmaddr, segments[i].vmsize, false, prot);
+    }
+
+    // Make the payload's classes visible to the objc runtime.
+    void *getClass = dlsym(RTLD_DEFAULT, "objc_getClass");
+    (void)getClass;
+    if (classlistAddr && classlistSize) {
+        const int classes = (int)(classlistSize / 8);
+        for (int i = 0; i < classes; ++i) {
+            uint64_t original = 0;
+            memcpy(&original, bytes + classlistOffset + i * 8, sizeof(original));
+            const uint64_t classObject = base + original;
+            const char *name = (const char *)classObject;
+            (void)name;
+            log([NSString stringWithFormat:@"manual: class %d at 0x%llx", i, (unsigned long long)classObject]);
+        }
     }
 
     // Run the initializers.
@@ -399,7 +440,7 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
             memcpy(&original, bytes + initAddr + i * 8, sizeof(original));
             const uint64_t functionAddress = base + original;
             log([NSString stringWithFormat:@"manual: init %d at 0x%llx", i, (unsigned long long)functionAddress]);
-            callRemote(functionAddress);
+            callRemote(functionAddress, 0);
         }
     }
     *outBase = base;
@@ -740,8 +781,8 @@ static NSString *GameDataContainer(void) {
                 // segments, rebase/bind and the module initializer.
                 log(@"manual mapping the payload");
                 NSData *payloadData = [NSData dataWithContentsOfFile:path];
-                uint64_t (^remoteCallOne)(uint64_t) = ^uint64_t(uint64_t fn) {
-                    return remoteCall(fn, 0, 0, 0, 0);
+                uint64_t (^remoteCallOne)(uint64_t, uint64_t) = ^uint64_t(uint64_t fn, uint64_t a0) {
+                    return remoteCall(fn, a0, 0, 0, 0);
                 };
                 uint64_t manualBase = 0;
                 const BOOL manualLoaded = payloadData ?
