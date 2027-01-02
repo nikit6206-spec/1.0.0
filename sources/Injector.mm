@@ -262,29 +262,70 @@ static NSString *GameDataContainer(void) {
                 log(@"call stack allocation failed");
                 break;
             }
-            arm_thread_state64_t parkState;
-            memset(&parkState, 0, sizeof(parkState));
-            parkState.__pc = slidLoop;
-            parkState.__lr = slidLoop;
-            parkState.__sp = (uint64_t)(callStack + 0x7000);
+            // Axiom creates the parked thread with pthread_create_from_mach_thread
+            // so dlopen sees a real pthread (TLS and all): the raw mach thread
+            // calls it with the loop gadget as the start routine and the new
+            // pthread just spins there. We then find its thread port among the
+            // newly appeared threads.
+            mach_vm_address_t slot = 0;
+            if (mach_vm_allocate(task, &slot, 0x400, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+                log(@"slot allocation failed");
+                break;
+            }
+            thread_act_array_t before = NULL;
+            mach_msg_type_number_t beforeCount = 0;
+            task_threads(task, &before, &beforeCount);
+            arm_thread_state64_t bootState;
+            memset(&bootState, 0, sizeof(bootState));
+            bootState.__x[0] = (uint64_t)slot;
+            bootState.__x[1] = 0;
+            bootState.__x[2] = slidLoop;
+            bootState.__x[3] = 0;
+            bootState.__pc = (uint64_t)bootstrap;
+            bootState.__lr = slidLoop;
+            bootState.__sp = (uint64_t)(callStack + 0x7000);
+            thread_t raw = MACH_PORT_NULL;
+            const kern_return_t bootCreated = thread_create_running(task, ARM_THREAD_STATE64,
+                                                                    (thread_state_t)&bootState,
+                                                                    ARM_THREAD_STATE64_COUNT, &raw);
+            log([NSString stringWithFormat:@"bootstrap thread port=0x%x kr=%d", raw, (int)bootCreated]);
+            if (bootCreated != KERN_SUCCESS) break;
+            usleep(300000);
+            thread_act_array_t after = NULL;
+            mach_msg_type_number_t afterCount = 0;
+            task_threads(task, &after, &afterCount);
             thread_t parked = MACH_PORT_NULL;
-            const kern_return_t parkCreated = thread_create_running(task, ARM_THREAD_STATE64,
-                                                                    (thread_state_t)&parkState,
-                                                                    ARM_THREAD_STATE64_COUNT, &parked);
-            log([NSString stringWithFormat:@"parked thread port=0x%x kr=%d", parked, (int)parkCreated]);
-            if (parkCreated != KERN_SUCCESS) break;
-            usleep(200000);
+            for (mach_msg_type_number_t i = 0; i < afterCount; ++i) {
+                bool known = false;
+                for (mach_msg_type_number_t j = 0; j < beforeCount; ++j)
+                    if (before[j] == after[i]) known = true;
+                if (known) continue;
+                arm_thread_state64_t st;
+                memset(&st, 0, sizeof(st));
+                mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+                thread_get_state(after[i], ARM_THREAD_STATE64, (thread_state_t)&st, &count);
+                log([NSString stringWithFormat:@"new thread port=0x%x pc=0x%llx sp=0x%llx x0=0x%llx",
+                     after[i], (unsigned long long)st.__pc, (unsigned long long)st.__sp,
+                     (unsigned long long)st.__x[0]]);
+                if (parked == MACH_PORT_NULL && st.__pc == slidLoop &&
+                    st.__sp != (uint64_t)(callStack + 0x7000)) {
+                    parked = after[i];
+                    log([NSString stringWithFormat:@"parked pthread port=0x%x", parked]);
+                }
+            }
+            if (parked == MACH_PORT_NULL) { log(@"parked pthread not found"); break; }
 
             auto remoteCall = [&](uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) -> uint64_t {
                 arm_thread_state64_t callState;
                 memset(&callState, 0, sizeof(callState));
+                mach_msg_type_number_t callCount = ARM_THREAD_STATE64_COUNT;
+                thread_get_state(parked, ARM_THREAD_STATE64, (thread_state_t)&callState, &callCount);
                 callState.__x[0] = a0;
                 callState.__x[1] = a1;
                 callState.__x[2] = a2;
                 callState.__x[3] = a3;
                 callState.__pc = fn;
                 callState.__lr = slidLoop;
-                callState.__sp = (uint64_t)(callStack + 0x7000);
                 const kern_return_t sr = thread_set_state(parked, ARM_THREAD_STATE64,
                                                           (thread_state_t)&callState, ARM_THREAD_STATE64_COUNT);
                 const kern_return_t rr = thread_resume(parked);
