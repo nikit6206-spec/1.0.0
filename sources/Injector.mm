@@ -346,9 +346,9 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
                     else if (opcode == 0xC0) { count = PulsarUleb(&p); skip = PulsarUleb(&p); }
                     void *resolved = NULL;
                     if (strncmp(symbol, "_OBJC_CLASS_$_", 14) == 0) {
-                        resolved = (void *)objc_getClass(symbol + 14);
+                        resolved = (__bridge void *)objc_getClass(symbol + 14);
                     } else if (strncmp(symbol, "_OBJC_METACLASS_$_", 18) == 0) {
-                        resolved = (void *)objc_getMetaClass(symbol + 18);
+                        resolved = (__bridge void *)objc_getMetaClass(symbol + 18);
                     } else if (symbol[0]) {
                         resolved = dlsym(RTLD_DEFAULT, symbol);
                     }
