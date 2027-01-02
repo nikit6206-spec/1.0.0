@@ -290,27 +290,31 @@ static NSString *GameDataContainer(void) {
                                                                     ARM_THREAD_STATE64_COUNT, &raw);
             log([NSString stringWithFormat:@"bootstrap thread port=0x%x kr=%d", raw, (int)bootCreated]);
             if (bootCreated != KERN_SUCCESS) break;
-            usleep(300000);
-            thread_act_array_t after = NULL;
-            mach_msg_type_number_t afterCount = 0;
-            task_threads(task, &after, &afterCount);
             thread_t parked = MACH_PORT_NULL;
-            for (mach_msg_type_number_t i = 0; i < afterCount; ++i) {
-                bool known = false;
-                for (mach_msg_type_number_t j = 0; j < beforeCount; ++j)
-                    if (before[j] == after[i]) known = true;
-                if (known) continue;
-                arm_thread_state64_t st;
-                memset(&st, 0, sizeof(st));
-                mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
-                thread_get_state(after[i], ARM_THREAD_STATE64, (thread_state_t)&st, &count);
-                log([NSString stringWithFormat:@"new thread port=0x%x pc=0x%llx sp=0x%llx x0=0x%llx",
-                     after[i], (unsigned long long)st.__pc, (unsigned long long)st.__sp,
-                     (unsigned long long)st.__x[0]]);
-                if (parked == MACH_PORT_NULL && st.__pc == slidLoop &&
-                    st.__sp != (uint64_t)(callStack + 0x7000)) {
-                    parked = after[i];
-                    log([NSString stringWithFormat:@"parked pthread port=0x%x", parked]);
+            for (int attempt = 0; attempt < 300 && parked == MACH_PORT_NULL; ++attempt) {
+                usleep(100000);
+                if (kill(pid, 0) != 0) break;
+                thread_act_array_t after = NULL;
+                mach_msg_type_number_t afterCount = 0;
+                task_threads(task, &after, &afterCount);
+                for (mach_msg_type_number_t i = 0; i < afterCount; ++i) {
+                    if (after[i] == raw) continue;
+                    bool known = false;
+                    for (mach_msg_type_number_t j = 0; j < beforeCount; ++j)
+                        if (before[j] == after[i]) known = true;
+                    if (known) continue;
+                    arm_thread_state64_t st;
+                    memset(&st, 0, sizeof(st));
+                    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+                    thread_get_state(after[i], ARM_THREAD_STATE64, (thread_state_t)&st, &count);
+                    log([NSString stringWithFormat:@"new thread port=0x%x pc=0x%llx sp=0x%llx x0=0x%llx",
+                         after[i], (unsigned long long)st.__pc, (unsigned long long)st.__sp,
+                         (unsigned long long)st.__x[0]]);
+                    if (st.__pc == slidLoop && st.__sp != (uint64_t)(callStack + 0x7000)) {
+                        parked = after[i];
+                        log([NSString stringWithFormat:@"parked pthread port=0x%x attempt=%d", parked, attempt]);
+                        break;
+                    }
                 }
             }
             if (parked == MACH_PORT_NULL) { log(@"parked pthread not found"); break; }
