@@ -372,9 +372,14 @@ static NSString *GameDataContainer(void) {
                 const uint64_t reason = remoteCall((uint64_t)dlerrorAddress + slide, 0, 0, 0, 0);
                 log([NSString stringWithFormat:@"dlerror pointer=0x%llx", (unsigned long long)reason]);
                 if (reason > 0x10000) {
-                    char message[256] = {};
-                    if (ReadMemory(task, reason, message, sizeof(message) - 1) == KERN_SUCCESS)
-                        log([NSString stringWithFormat:@"dlerror: %s", message]);
+                    char message[1024] = {};
+                    if (ReadMemory(task, reason, message, sizeof(message) - 1) == KERN_SUCCESS) {
+                        NSString *text = [NSString stringWithUTF8String:message];
+                        if (!text) text = @"(unreadable)";
+                        log([NSString stringWithFormat:@"dlerror: %@", text]);
+                        if (text.length > 200)
+                            log([NSString stringWithFormat:@"dlerror hexlen=%lu", (unsigned long)text.length]);
+                    }
                 }
             }
 
