@@ -367,6 +367,16 @@ static NSString *GameDataContainer(void) {
 
             const uint64_t handle = remoteCall((uint64_t)dlopenAddress, (uint64_t)remotePath, 2, 0, 0);
             log([NSString stringWithFormat:@"dlopen handle=0x%llx", (unsigned long long)handle]);
+            if (!handle) {
+                void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
+                const uint64_t reason = remoteCall((uint64_t)dlerrorAddress + slide, 0, 0, 0, 0);
+                log([NSString stringWithFormat:@"dlerror pointer=0x%llx", (unsigned long long)reason]);
+                if (reason > 0x10000) {
+                    char message[256] = {};
+                    if (ReadMemory(task, reason, message, sizeof(message) - 1) == KERN_SUCCESS)
+                        log([NSString stringWithFormat:@"dlerror: %s", message]);
+                }
+            }
 
             NSString *marker = [directory stringByAppendingPathComponent:@"internal-ready.txt"];
             BOOL loaded = NO;
