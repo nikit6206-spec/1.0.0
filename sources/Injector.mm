@@ -467,18 +467,18 @@ static BOOL PulsarCopyAsRoot(NSString *source, NSString *destination, void (^log
         (char *)destination.UTF8String,
         NULL,
     };
+    // Replace this process with the root helper: a child spawned with the
+    // persona keeps its own sandbox, an exec in place inherits ours (which the
+    // no-sandbox entitlement leaves open).
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETEXEC);
     pid_t child = 0;
     const int spawnResult = posix_spawn(&child, executable.UTF8String, NULL, &attributes, arguments, environ);
     posix_spawnattr_destroy(&attributes);
-    log([NSString stringWithFormat:@"root spawn -> %d errno=%d pid=%d", spawnResult, errno, (int)child]);
-    if (spawnResult != 0) return NO;
-    int status = 0;
-    waitpid(child, &status, 0);
-    const BOOL ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    log([NSString stringWithFormat:@"root spawn(exec) -> %d errno=%d", spawnResult, errno]);
     NSString *report = [NSString stringWithContentsOfFile:@"/var/tmp/pulsar-helper.log" encoding:NSUTF8StringEncoding error:nil];
-    log([NSString stringWithFormat:@"root copy status=0x%x ok=%d report=%@", status, ok,
+    log([NSString stringWithFormat:@"root copy report=%@",
          report ? [report stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"(none)"]);
-    return ok;
+    return report.length > 0;
 }
 
 static BOOL PulsarSpawnSelfWithArgs(NSArray<NSString *> *extraArguments, void (^log)(NSString *)) {
