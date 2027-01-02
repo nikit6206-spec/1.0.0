@@ -526,6 +526,15 @@ static NSString *GameDataContainer(void) {
                             [jbroot stringByAppendingPathComponent:@"usr/lib/pulsar-internal"],
                             [jbroot stringByAppendingPathComponent:@"tmp"],
                         ];
+                        log([NSString stringWithFormat:@"uid=%d euid=%d groups=%d", getuid(), geteuid(), getgroups(0, NULL)]);
+                        for (NSString *probeDirectory in @[[jbroot stringByAppendingPathComponent:@"usr/lib"], [jbroot stringByAppendingPathComponent:@"usr"], [jbroot stringByAppendingPathComponent:@"tmp"]]) {
+                            struct stat probeInfo;
+                            errno = 0;
+                            int probeResult = stat(probeDirectory.UTF8String, &probeInfo);
+                            log([NSString stringWithFormat:@"stat %@ -> %d uid=%u gid=%u mode=%o errno=%d",
+                                 probeDirectory, probeResult, (unsigned)probeInfo.st_uid, (unsigned)probeInfo.st_gid,
+                                 (unsigned)(probeInfo.st_mode & 07777), errno]);
+                        }
                         for (NSString *jbrootDirectory in jbrootDirs) {
                             errno = 0;
                             mkdir(jbrootDirectory.UTF8String, 0755);
