@@ -492,9 +492,17 @@ static BOOL PulsarCopyAsRoot(NSString *source, NSString *destination, void (^log
     // persona keeps its own sandbox, an exec in place inherits ours (which the
     // no-sandbox entitlement leaves open).
     pid_t child = 0;
+    [[NSFileManager defaultManager] removeItemAtPath:@"/var/tmp/pulsar-helper.log" error:nil];
     const int spawnResult = posix_spawn(&child, executable.UTF8String, NULL, &attributes, arguments, environ);
     posix_spawnattr_destroy(&attributes);
     log([NSString stringWithFormat:@"root spawn(exec) -> %d errno=%d", spawnResult, errno]);
+    if (spawnResult == 0) {
+        int status = 0;
+        for (int i = 0; i < 200; ++i) {
+            if (waitpid(child, &status, WNOHANG) == child) break;
+            usleep(50000);
+        }
+    }
     NSString *report = [NSString stringWithContentsOfFile:@"/var/tmp/pulsar-helper.log" encoding:NSUTF8StringEncoding error:nil];
     log([NSString stringWithFormat:@"root copy report=%@",
          report ? [report stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"(none)"]);
