@@ -5,6 +5,7 @@
 #import <mach/arm/thread_status.h>
 #import <dlfcn.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 #import <mach-o/dyld.h>
 #import <string.h>
 #import <unistd.h>
