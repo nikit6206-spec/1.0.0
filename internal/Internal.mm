@@ -267,9 +267,11 @@ static void PulsarHideOwnImage(void *base) {
         }
     }
     if (all->uuidArray) {
+        struct dyld_uuid_info *uuids = (struct dyld_uuid_info *)all->uuidArray;
         for (uint32_t i = 0; i < all->uuidArrayCount; ++i) {
-            if ((void *)all->uuidArray[i].imageLoadAddress == base) {
-                for (uint32_t k = i + 1; k < all->uuidArrayCount; ++k) all->uuidArray[k - 1] = all->uuidArray[k];
+            if ((void *)uuids[i].imageLoadAddress == base) {
+                for (uint32_t k = i + 1; k < all->uuidArrayCount; ++k)
+                    memcpy(&uuids[k - 1], &uuids[k], sizeof(struct dyld_uuid_info));
                 all->uuidArrayCount -= 1;
                 break;
             }
