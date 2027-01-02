@@ -265,7 +265,7 @@ static NSString *GameDataContainer(void) {
             // Every remote call needs a fresh mach thread: the bootstrap turns
             // the thread into a pthread that exits as soon as its start routine
             // returns, so one thread serves exactly one call.
-            auto bootstrapCall = [&](uint64_t fn, uint64_t arg) -> uint64_t {
+            auto bootstrapCall = [&](uint64_t fn, uint64_t arg, int maxPolls) -> uint64_t {
                 mach_vm_address_t slot = 0;
                 if (!bootstrap || !slidLoop ||
                     mach_vm_allocate(task, &slot, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
@@ -292,7 +292,7 @@ static NSString *GameDataContainer(void) {
                 // The game is suspended while the injector is in the foreground,
                 // so the remote thread may sit on its very first instruction for
                 // a while; poll until it leaves the bootstrap.
-                for (; polls < 60; ++polls) {
+                for (; polls < maxPolls; ++polls) {
                     usleep(100000);
                     observedCount = ARM_THREAD_STATE64_COUNT;
                     thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
@@ -337,7 +337,7 @@ static NSString *GameDataContainer(void) {
                          classes[i], (unsigned long long)one, (unsigned long long)remote,
                          (int)allocateResult, (int)writeResult]);
                     if (writeResult != KERN_SUCCESS) continue;
-                    bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remote);
+                    bootstrapCall((uint64_t)consumeAddress + slide, (uint64_t)remote, 0);
                 }
             }
             // dlopen needs a real pthread (TLS), and it needs x1 to carry
@@ -381,10 +381,18 @@ static NSString *GameDataContainer(void) {
                 };
                 mach_vm_write(task, context, (vm_offset_t)fields, sizeof(fields));
                 log([NSString stringWithFormat:@"stub=0x%llx protect=%d", (unsigned long long)stub, (int)protectResult]);
-                bootstrapCall((uint64_t)stub, (uint64_t)context);
-                usleep(400000);
+                bootstrapCall((uint64_t)stub, (uint64_t)context, 0);
+                // The game is frozen while the injector is on screen, so the
+                // queued call only runs once the player returns to the game.
+                // Poll the result cell instead of forcing the call to finish.
                 uint64_t values[4] = {};
-                const kern_return_t readResult = ReadMemory(task, results, values, sizeof(values));
+                kern_return_t readResult = KERN_FAILURE;
+                for (int attempt = 0; attempt < 80; ++attempt) {
+                    usleep(250000);
+                    readResult = ReadMemory(task, results, values, sizeof(values));
+                    if (readResult == KERN_SUCCESS && values[0] != 0) break;
+                    if (kill(pid, 0) != 0) break;
+                }
                 log([NSString stringWithFormat:@"stub call read=%d getpid=%llu sys=0x%llx payload=0x%llx error=0x%llx gameAlive=%d",
                      (int)readResult, (unsigned long long)values[0], (unsigned long long)values[1],
                      (unsigned long long)values[2], (unsigned long long)values[3], kill(pid, 0) == 0]);
