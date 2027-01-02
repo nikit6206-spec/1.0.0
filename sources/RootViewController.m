@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <sys/stat.h>
 #import "Injector.h"
 
 @interface RootViewController : UIViewController
