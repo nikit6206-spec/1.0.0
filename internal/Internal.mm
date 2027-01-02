@@ -1,6 +1,9 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Foundation/Foundation.h>
+#ifndef PULSAR_MINIMAL_PROBE
+#define PULSAR_MINIMAL_PROBE 1
+#endif
 #include <dlfcn.h>
 #include <mach-o/dyld_images.h>
 #include <vector>
@@ -301,6 +304,7 @@ __attribute__((constructor)) static void PulsarInternalStart(void) {
             writeToFile:[dir stringByAppendingPathComponent:@"internal-ready.txt"]
              atomically:YES encoding:NSUTF8StringEncoding error:nil];
         dispatch_async(dispatch_get_main_queue(), ^{
+#if !PULSAR_MINIMAL_PROBE
             Dl_info selfInfo{};
             if (dladdr((void *)&PulsarInternalStart, &selfInfo) && selfInfo.dli_fbase) {
                 PulsarHideOwnImage(selfInfo.dli_fbase);
@@ -333,6 +337,7 @@ __attribute__((constructor)) static void PulsarInternalStart(void) {
             g_menuWindow = menuWindow;
             NSLog(@"[PulsarInternal] overlay windows up in pid %d scene=%d", (int)getpid(), scene != nil);
             PulsarWriteDiag([NSString stringWithFormat:@"window up scene=%d", scene != nil]);
+#endif
         });
     }
 }
