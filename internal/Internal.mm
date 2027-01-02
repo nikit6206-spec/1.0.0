@@ -259,9 +259,11 @@ static void PulsarHideOwnImage(void *base) {
     if (!base) return;
     struct dyld_all_image_infos *all = (struct dyld_all_image_infos *)dlsym(RTLD_DEFAULT, "dyld_all_image_infos");
     if (!all) return;
+    struct dyld_image_info *infos = (struct dyld_image_info *)all->infoArray;
     for (uint32_t i = 0; i < all->infoArrayCount; ++i) {
-        if ((void *)all->infoArray[i].imageLoadAddress == base) {
-            for (uint32_t k = i + 1; k < all->infoArrayCount; ++k) all->infoArray[k - 1] = all->infoArray[k];
+        if ((void *)infos[i].imageLoadAddress == base) {
+            for (uint32_t k = i + 1; k < all->infoArrayCount; ++k)
+                memcpy(&infos[k - 1], &infos[k], sizeof(struct dyld_image_info));
             all->infoArrayCount -= 1;
             break;
         }
