@@ -285,16 +285,25 @@ static NSString *GameDataContainer(void) {
                 if (cr != KERN_SUCCESS) { log([NSString stringWithFormat:@"thread_create_running kr=%d", (int)cr]); return 0; }
                 const kern_return_t resumeResult = thread_resume(thread);
                 log([NSString stringWithFormat:@"thread created port=0x%x resume=%d", thread, (int)resumeResult]);
-                usleep(300000);
                 arm_thread_state64_t observed;
                 memset(&observed, 0, sizeof(observed));
                 mach_msg_type_number_t observedCount = ARM_THREAD_STATE64_COUNT;
-                thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
-                log([NSString stringWithFormat:@"remote call fn=0x%llx slot=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx x0=0x%llx gameAlive=%d",
+                int polls = 0;
+                // The game is suspended while the injector is in the foreground,
+                // so the remote thread may sit on its very first instruction for
+                // a while; poll until it leaves the bootstrap.
+                for (; polls < 60; ++polls) {
+                    usleep(100000);
+                    observedCount = ARM_THREAD_STATE64_COUNT;
+                    thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&observed, &observedCount);
+                    if (observed.__pc != (uint64_t)bootstrap) break;
+                    if (kill(pid, 0) != 0) break;
+                }
+                log([NSString stringWithFormat:@"remote call fn=0x%llx slot=0x%llx pc=0x%llx lr=0x%llx sp=0x%llx x0=0x%llx polls=%d gameAlive=%d",
                      (unsigned long long)fn, (unsigned long long)slot,
                      (unsigned long long)observed.__pc, (unsigned long long)observed.__lr,
                      (unsigned long long)observed.__sp, (unsigned long long)observed.__x[0],
-                     kill(pid, 0) == 0]);
+                     polls, kill(pid, 0) == 0]);
                 mach_port_deallocate(mach_task_self(), thread);
                 return observed.__x[0];
             };
