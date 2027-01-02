@@ -1,6 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Foundation/Foundation.h>
+#include <dlfcn.h>
+#include <mach-o/dyld_images.h>
 #include <vector>
 #include <mutex>
 #include <cmath>
@@ -251,6 +253,30 @@ static PulsarOverlayView *g_overlayView = nil;
 
 @end
 
+// Remove our own image from the loaded-image lists so a process scan of
+// dyld_all_image_infos does not see a foreign library.
+static void PulsarHideOwnImage(void *base) {
+    if (!base) return;
+    struct dyld_all_image_infos *all = (struct dyld_all_image_infos *)dlsym(RTLD_DEFAULT, "dyld_all_image_infos");
+    if (!all) return;
+    for (uint32_t i = 0; i < all->infoArrayCount; ++i) {
+        if ((void *)all->infoArray[i].imageLoadAddress == base) {
+            for (uint32_t k = i + 1; k < all->infoArrayCount; ++k) all->infoArray[k - 1] = all->infoArray[k];
+            all->infoArrayCount -= 1;
+            break;
+        }
+    }
+    if (all->uuidArray) {
+        for (uint32_t i = 0; i < all->uuidArrayCount; ++i) {
+            if ((void *)all->uuidArray[i].imageLoadAddress == base) {
+                for (uint32_t k = i + 1; k < all->uuidArrayCount; ++k) all->uuidArray[k - 1] = all->uuidArray[k];
+                all->uuidArrayCount -= 1;
+                break;
+            }
+        }
+    }
+}
+
 static UIWindow *g_overlayWindow = nil;
 static UIWindow *g_menuWindow = nil;
 
@@ -263,6 +289,10 @@ __attribute__((constructor)) static void PulsarInternalStart(void) {
             writeToFile:[dir stringByAppendingPathComponent:@"internal-ready.txt"]
              atomically:YES encoding:NSUTF8StringEncoding error:nil];
         dispatch_async(dispatch_get_main_queue(), ^{
+            Dl_info selfInfo{};
+            if (dladdr((void *)&PulsarInternalStart, &selfInfo) && selfInfo.dli_fbase) {
+                PulsarHideOwnImage(selfInfo.dli_fbase);
+            }
             UIWindowScene *scene = nil;
             for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
                 if (![candidate isKindOfClass:[UIWindowScene class]]) continue;
