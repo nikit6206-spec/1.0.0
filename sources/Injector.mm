@@ -395,7 +395,7 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
     // Selector references must be registered with the objc runtime: without
     // dyld nobody turns the in-image method-name strings into selectors.
     void *selRegister = dlsym(RTLD_DEFAULT, "sel_registerName");
-    if (selrefAddr && selrefSize && selRegister) {
+    if (0 && selrefAddr && selrefSize && selRegister) {
         int fixed = 0;
         for (uint64_t i = 0; i + 8 <= selrefSize; i += 8) {
             uint64_t original = 0;
