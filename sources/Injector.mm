@@ -350,7 +350,10 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
                     } else if (strncmp(symbol, "_OBJC_METACLASS_$_", 18) == 0) {
                         resolved = (__bridge void *)objc_getMetaClass(symbol + 18);
                     } else if (symbol[0]) {
-                        resolved = dlsym(RTLD_DEFAULT, symbol);
+                        // Mach-O symbol names carry a leading underscore; dlsym
+                        // wants the plain C name.
+                        if (symbol[0] == '_') resolved = dlsym(RTLD_DEFAULT, symbol + 1);
+                        if (!resolved) resolved = dlsym(RTLD_DEFAULT, symbol);
                     }
                     if (!resolved) {
                         missing++;
