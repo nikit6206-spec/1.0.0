@@ -361,6 +361,34 @@ static NSString *GameDataContainer(void) {
                 return observed.__x[0];
             };
 
+            // The game's sandbox blocks mmap() of files outside its own
+            // sandbox rules, so hand it a sandbox extension for the payload
+            // and consume it on the parked thread (Axiom's payload_sandbox
+            // stage).
+            void *consumeAddress = dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
+            typedef char *(*IssueByPid)(const char *, const char *, uint32_t, pid_t);
+            IssueByPid issueByPid = (IssueByPid)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file_to_process_by_pid");
+            const char *grantClasses[] = {"com.apple.sandbox.executable", "com.apple.app-sandbox.read"};
+            for (int i = 0; consumeAddress && issueByPid && i < 2; ++i) {
+                errno = 0;
+                char *token = issueByPid(grantClasses[i], path.UTF8String, 0, pid);
+                if (!token) {
+                    log([NSString stringWithFormat:@"sandbox issue %s failed errno=%d", grantClasses[i], errno]);
+                    continue;
+                }
+                const size_t tokenLength = strnlen(token, 4096);
+                mach_vm_address_t remoteToken = 0;
+                if (mach_vm_allocate(task, &remoteToken, 0x1000, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+                    log(@"sandbox token allocation failed");
+                    free(token);
+                    continue;
+                }
+                mach_vm_write(task, remoteToken, (vm_offset_t)token, (mach_msg_type_number_t)tokenLength + 1);
+                const uint64_t consumed = remoteCall((uint64_t)consumeAddress + slide, (uint64_t)remoteToken, 0, 0, 0);
+                log([NSString stringWithFormat:@"sandbox consume %s -> 0x%llx", grantClasses[i], (unsigned long long)consumed]);
+                free(token);
+            }
+
             void *getpidAddress = dlsym(RTLD_DEFAULT, "getpid");
             const uint64_t remotePid = remoteCall((uint64_t)getpidAddress + slide, 0, 0, 0, 0);
             log([NSString stringWithFormat:@"getpid call -> %llu (expected %d)", (unsigned long long)remotePid, (int)pid]);
