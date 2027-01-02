@@ -22,6 +22,7 @@ extern "C" char *sandbox_extension_issue_file_to_process(const char *extension_c
 extern "C" int64_t sandbox_extension_consume(const char *extension);
 extern "C" int proc_listallpids(void *, int);
 extern "C" int proc_name(int, void *, uint32_t);
+extern "C" int proc_pidpath(int, void *, uint32_t);
 
 namespace {
 
