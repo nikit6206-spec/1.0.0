@@ -347,44 +347,44 @@ static NSString *GameDataContainer(void) {
                     break;
                 }
                 const uint32_t code[] = {
-                    0xAA0003F3, // mov x19, x0        (context; callee-saved across dlopen)
-                    0xF9401660, // ldr x0, [x19, #40] (payload path)
-                    0xF9401261, // ldr x1, [x19, #32] (RTLD_NOW)
-                    0xF9400269, // ldr x9, [x19, #0]  (dlopen)
-                    0xD63F0120, // blr x9
-                    0xF9400A6B, // ldr x11, [x19, #16] (results)
-                    0xF9000160, // str x0, [x11]
-                    0xF940066A, // ldr x10, [x19, #8] (dlerror)
-                    0xD63F0140, // blr x10
-                    0xF9000560, // str x0, [x11, #8]
-                    0xF9400E6C, // ldr x12, [x19, #24] (loop gadget)
-                    0xD61F0180, // br x12
+                    0xAA0003F3, 0xF9400269, 0xD63F0120, 0xF9400E6B, 0xF9000160,
+                    0xF9401660, 0xF9401E61, 0xF9400669, 0xD63F0120, 0xF9400E6B,
+                    0xF9000560, 0xF9401A60, 0xF9401E61, 0xF9400669, 0xD63F0120,
+                    0xF9400E6B, 0xF9000960, 0xF9400A6A, 0xD63F0140, 0xF9400E6B,
+                    0xF9000D60, 0xF940126C, 0xD61F0180,
                 };
                 mach_vm_write(task, stub, (vm_offset_t)code, sizeof(code));
                 const kern_return_t protectResult = mach_vm_protect(task, stub, 0x4000, false, VM_PROT_READ | VM_PROT_EXECUTE);
                 void *dlerrorAddress = dlsym(RTLD_DEFAULT, "dlerror");
-                const uint64_t fields[6] = {
+                void *getpidAddress = dlsym(RTLD_DEFAULT, "getpid");
+                const char *systemPath = "/System/Library/Frameworks/Foundation.framework/Foundation";
+                const uint64_t systemPathRemote = (uint64_t)context + 0x100;
+                mach_vm_write(task, systemPathRemote, (vm_offset_t)systemPath, (mach_msg_type_number_t)strlen(systemPath) + 1);
+                const uint64_t fields[8] = {
+                    (uint64_t)getpidAddress + slide,
                     (uint64_t)dlopenAddress,
                     (uint64_t)dlerrorAddress + slide,
                     (uint64_t)results,
                     slidLoop,
-                    2,
+                    systemPathRemote,
                     (uint64_t)remotePath,
+                    2,
                 };
                 mach_vm_write(task, context, (vm_offset_t)fields, sizeof(fields));
                 log([NSString stringWithFormat:@"stub=0x%llx protect=%d", (unsigned long long)stub, (int)protectResult]);
                 bootstrapCall((uint64_t)stub, (uint64_t)context);
                 usleep(400000);
-                uint64_t values[2] = {};
+                uint64_t values[4] = {};
                 const kern_return_t readResult = ReadMemory(task, results, values, sizeof(values));
-                log([NSString stringWithFormat:@"stub call read=%d handle=0x%llx error=0x%llx gameAlive=%d",
-                     (int)readResult, (unsigned long long)values[0], (unsigned long long)values[1], kill(pid, 0) == 0]);
-                if (readResult == KERN_SUCCESS && values[1] > 0x10000) {
+                log([NSString stringWithFormat:@"stub call read=%d getpid=%llu sys=0x%llx payload=0x%llx error=0x%llx gameAlive=%d",
+                     (int)readResult, (unsigned long long)values[0], (unsigned long long)values[1],
+                     (unsigned long long)values[2], (unsigned long long)values[3], kill(pid, 0) == 0]);
+                if (readResult == KERN_SUCCESS && values[3] > 0x10000) {
                     char message[256] = {};
-                    if (ReadMemory(task, values[1], message, sizeof(message) - 1) == KERN_SUCCESS)
+                    if (ReadMemory(task, values[3], message, sizeof(message) - 1) == KERN_SUCCESS)
                         log([NSString stringWithFormat:@"dlopen error: %s", message]);
                 }
-                handle = readResult == KERN_SUCCESS ? values[0] : 0;
+                handle = readResult == KERN_SUCCESS ? values[2] : 0;
             }
 
             NSString *marker = [directory stringByAppendingPathComponent:@"internal-ready.txt"];
