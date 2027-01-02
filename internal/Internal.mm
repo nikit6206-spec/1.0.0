@@ -31,6 +31,17 @@ static void PulsarWriteDiag(NSString *text) {
     [text writeToFile:[dir stringByAppendingPathComponent:@"pulsar-diag.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
+@interface PulsarWindow : UIWindow
+@end
+
+@implementation PulsarWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    // Points that are not on our menu have to fall through to the game window.
+    return hit == self ? nil : hit;
+}
+@end
+
 @interface PulsarRootView : UIView
 @end
 
@@ -245,8 +256,8 @@ __attribute__((constructor)) static void PulsarInternalStart(void) {
                 if (candidate.activationState == UISceneActivationStateForegroundActive) { scene = (UIWindowScene *)candidate; break; }
                 if (!scene) scene = (UIWindowScene *)candidate;
             }
-            UIWindow *window = scene ? [[UIWindow alloc] initWithWindowScene:scene]
-                                     : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+            UIWindow *window = scene ? [[PulsarWindow alloc] initWithWindowScene:scene]
+                                     : [[PulsarWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
             window.frame = UIScreen.mainScreen.bounds;
             window.windowLevel = UIWindowLevelAlert + 1;
             window.backgroundColor = [UIColor clearColor];
