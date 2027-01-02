@@ -316,6 +316,10 @@ static NSString *GameDataContainer(void) {
                 return observed.__x[0];
             };
 
+            void *getpidAddress = dlsym(RTLD_DEFAULT, "getpid");
+            const uint64_t remotePid = remoteCall((uint64_t)getpidAddress + slide, 0, 0, 0, 0);
+            log([NSString stringWithFormat:@"getpid call -> %llu (expected %d)", (unsigned long long)remotePid, (int)pid]);
+
             const uint64_t handle = remoteCall((uint64_t)dlopenAddress, (uint64_t)remotePath, 2, 0, 0);
             log([NSString stringWithFormat:@"dlopen handle=0x%llx", (unsigned long long)handle]);
 
