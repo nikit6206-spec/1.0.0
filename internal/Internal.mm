@@ -258,7 +258,7 @@ static PulsarOverlayView *g_overlayView = nil;
 
 // Remove our own image from the loaded-image lists so a process scan of
 // dyld_all_image_infos does not see a foreign library.
-static void PulsarHideOwnImage(void *base) {
+__attribute__((unused)) static void PulsarHideOwnImage(void *base) {
     if (!base) return;
     struct dyld_all_image_infos *all = (struct dyld_all_image_infos *)dlsym(RTLD_DEFAULT, "dyld_all_image_infos");
     if (!all) {
