@@ -292,17 +292,27 @@ static NSString *GameDataContainer(void) {
                 memset(&observed, 0, sizeof(observed));
                 mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
                 int polls = 0;
-                for (; polls < 60; ++polls) {
+                for (; polls < 120; ++polls) {
                     usleep(100000);
                     count = ARM_THREAD_STATE64_COUNT;
                     if (thread_get_state(parked, ARM_THREAD_STATE64, (thread_state_t)&observed, &count) != KERN_SUCCESS) break;
                     if (observed.__pc == slidLoop) break;
                     if (kill(pid, 0) != 0) break;
+                    if (polls % 20 == 19)
+                        log([NSString stringWithFormat:@"  still in call: pc=0x%llx x0=0x%llx x16=0x%llx",
+                             (unsigned long long)observed.__pc, (unsigned long long)observed.__x[0],
+                             (unsigned long long)observed.__x[16]]);
                 }
-                log([NSString stringWithFormat:@"call fn=0x%llx set=%d resume=%d pc=0x%llx x0=0x%llx polls=%d gameAlive=%d",
+                log([NSString stringWithFormat:@"call fn=0x%llx set=%d resume=%d pc=0x%llx x0=0x%llx x16=0x%llx polls=%d gameAlive=%d",
                      (unsigned long long)fn, (int)sr, (int)rr,
                      (unsigned long long)observed.__pc, (unsigned long long)observed.__x[0],
-                     polls, kill(pid, 0) == 0]);
+                     (unsigned long long)observed.__x[16], polls, kill(pid, 0) == 0]);
+                if (observed.__pc != slidLoop && observed.__pc > 0x10000) {
+                    uint32_t snippet[4] = {};
+                    if (ReadMemory(task, observed.__pc, snippet, sizeof(snippet)) == KERN_SUCCESS)
+                        log([NSString stringWithFormat:@"  code at pc: %08x %08x %08x %08x",
+                             snippet[0], snippet[1], snippet[2], snippet[3]]);
+                }
                 return observed.__x[0];
             };
 
