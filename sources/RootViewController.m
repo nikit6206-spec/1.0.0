@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <sys/stat.h>
 #import <fcntl.h>
+#import <dlfcn.h>
 #import "Injector.h"
 
 @interface RootViewController : UIViewController
@@ -181,6 +182,20 @@ int main(int argc, char *argv[]) {
             NSString *source = [NSString stringWithUTF8String:argv[2]];
             NSString *destination = [NSString stringWithUTF8String:argv[3]];
             NSString *directory = destination.stringByDeletingLastPathComponent;
+            // The app sandbox is in force even as uid 0; ask it for a file
+            // extension covering the payload before writing.
+            typedef char *(*IssueFile)(const char *, const char *, uint32_t);
+            typedef int64_t (*ConsumeFile)(const char *);
+            IssueFile issueFile = (IssueFile)dlsym(RTLD_DEFAULT, "sandbox_extension_issue_file");
+            ConsumeFile consumeFile = (ConsumeFile)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
+            const char *classes[] = {"com.apple.sandbox.executable", "com.apple.app-sandbox.read-write", "com.apple.app-sandbox.write"};
+            int64_t consumed[3] = {-1, -1, -1};
+            if (issueFile && consumeFile) {
+                for (int i = 0; i < 3; ++i) {
+                    char *token = issueFile(classes[i], destination.UTF8String, 0);
+                    if (token) consumed[i] = consumeFile(token);
+                }
+            }
             errno = 0;
             const int mkdirResult = mkdir(directory.UTF8String, 0755);
             const int mkdirErrno = errno;
@@ -194,8 +209,9 @@ int main(int argc, char *argv[]) {
                 close(fd);
             }
             const BOOL copied = data.length > 0 && written == (ssize_t)data.length;
-            NSString *report = [NSString stringWithFormat:@"uid=%d euid=%d mkdir=%d/%d open=%d/%d written=%zd/%lu copied=%d dest=%@\n",
-                                getuid(), geteuid(), mkdirResult, mkdirErrno, fd, openErrno,
+            NSString *report = [NSString stringWithFormat:@"uid=%d euid=%d ext=(%lld,%lld,%lld) mkdir=%d/%d open=%d/%d written=%zd/%lu copied=%d dest=%@\n",
+                                getuid(), geteuid(), consumed[0], consumed[1], consumed[2],
+                                mkdirResult, mkdirErrno, fd, openErrno,
                                 written, (unsigned long)data.length, copied, destination];
             [report writeToFile:@"/var/tmp/pulsar-helper.log" atomically:YES encoding:NSUTF8StringEncoding error:nil];
             fprintf(stderr, "%s", report.UTF8String);
