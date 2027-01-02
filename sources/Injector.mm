@@ -447,6 +447,38 @@ static BOOL PulsarManualLoad(task_t task, NSData *data, void (^log)(NSString *),
     return YES;
 }
 
+extern "C" int posix_spawnattr_set_persona_np(const posix_spawnattr_t *, uid_t, uint32_t);
+extern "C" int posix_spawnattr_set_persona_uid_np(const posix_spawnattr_t *, uid_t);
+extern "C" int posix_spawnattr_set_persona_gid_np(const posix_spawnattr_t *, uid_t);
+
+// Re-run ourselves as root (TrollStore root-spawn persona) to place the payload
+// where the game's sandbox allows executable mappings.
+static BOOL PulsarCopyAsRoot(NSString *source, NSString *destination, void (^log)(NSString *)) {
+    NSString *executable = NSBundle.mainBundle.executablePath;
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_set_persona_np(&attributes, 99, 1);
+    posix_spawnattr_set_persona_uid_np(&attributes, 0);
+    posix_spawnattr_set_persona_gid_np(&attributes, 0);
+    char *arguments[] = {
+        (char *)executable.UTF8String,
+        (char *)"--copy-root",
+        (char *)source.UTF8String,
+        (char *)destination.UTF8String,
+        NULL,
+    };
+    pid_t child = 0;
+    const int spawnResult = posix_spawn(&child, executable.UTF8String, NULL, &attributes, arguments, environ);
+    posix_spawnattr_destroy(&attributes);
+    log([NSString stringWithFormat:@"root spawn -> %d errno=%d pid=%d", spawnResult, errno, (int)child]);
+    if (spawnResult != 0) return NO;
+    int status = 0;
+    waitpid(child, &status, 0);
+    const BOOL ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    log([NSString stringWithFormat:@"root copy status=0x%x ok=%d", status, ok]);
+    return ok;
+}
+
 static NSString *GameDataContainer(void) {
     Class proxyClass = NSClassFromString(@"LSApplicationProxy");
     if (![proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) return nil;
@@ -552,6 +584,16 @@ static NSString *GameDataContainer(void) {
                                 log([NSString stringWithFormat:@"jbroot payload: %@", path]);
                                 break;
                             }
+                        }
+                    }
+                    if (jbroot.length) {
+                        NSString *rootDestination = [[jbroot stringByAppendingPathComponent:@"usr/lib/pulsar-internal"]
+                                                     stringByAppendingPathComponent:[dylibName stringByAppendingString:@".dylib"]];
+                        if (PulsarCopyAsRoot(source, rootDestination, log) &&
+                            [[NSFileManager defaultManager] fileExistsAtPath:rootDestination]) {
+                            jbrootPayload = rootDestination;
+                            path = rootDestination;
+                            log([NSString stringWithFormat:@"root payload: %@", path]);
                         }
                     }
                     if (!jbrootPayload.length) {

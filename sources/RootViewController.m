@@ -173,6 +173,20 @@
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
+        // Root helper mode (spawned with the TrollStore root persona):
+        // pulsar-helper --copy-root <source> <destination>
+        if (argc >= 4 && strcmp(argv[1], "--copy-root") == 0) {
+            NSString *source = [NSString stringWithUTF8String:argv[2]];
+            NSString *destination = [NSString stringWithUTF8String:argv[3]];
+            NSError *error = nil;
+            [[NSFileManager defaultManager] createDirectoryAtPath:destination.stringByDeletingLastPathComponent
+                                      withIntermediateDirectories:YES attributes:nil error:&error];
+            BOOL copied = [[NSFileManager defaultManager] copyItemAtPath:source toPath:destination error:&error];
+            if (copied) chmod(destination.UTF8String, 0644);
+            fprintf(stderr, "copy-root uid=%d copied=%d error=%s\n", getuid(), copied,
+                    error ? error.localizedDescription.UTF8String : "");
+            return copied ? 0 : 1;
+        }
         return UIApplicationMain(argc, argv, nil, NSStringFromClass([AppDelegate class]));
     }
 }
